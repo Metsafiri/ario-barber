@@ -101,10 +101,10 @@ function pHome(){
   const nx = items().filter(it=>["approved","moved"].includes(it.st) && upcoming(it)).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
   const pend = items().filter(it=>it.st==="pending" && upcoming(it)).length;
   return `<section class="home">
-   <div class="top"><div class="brand"><i class="pole" aria-hidden="true"></i>آرایشگاه آریو</div>
+   <div class="top"><div class="brand"><img src="icons/logo-face.svg" alt="">آرایشگاه آریو</div>
      <div class="clock" aria-live="off"><b id="clk-t"></b><span id="clk-d"></span></div></div>
    <div class="hero">
-     <div class="bar pole" aria-hidden="true"></div>
+     <div class="logo"><img class="ring" src="icons/logo-ring.svg" alt=""><img src="icons/logo-face.svg" alt="لوگوی آریو"></div>
      <h1>خوش آمدید</h1>
      <p>نوبتت را در چند ثانیه رزرو کن؛ بقیه‌اش با ما.</p>
      <button class="cta" data-go="svc">رزرو نوبت</button>

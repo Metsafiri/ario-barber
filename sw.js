@@ -1,6 +1,6 @@
 // Offline support: always try the network first so updates arrive, fall back to the saved copy.
-const C = "ario-v1";
-const SHELL = ["./","index.html","barber/","barber/index.html","app.css","store.js","config.js","customer.js","barber.js","manifest.json","barber/manifest.json"];
+const C = "ario-v2";
+const SHELL = ["./","index.html","barber/","barber/index.html","app.css","store.js","config.js","customer.js","barber.js","manifest.json","barber/manifest.json","icons/logo.svg","icons/logo-ring.svg","icons/logo-face.svg"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL)).catch(()=>{})); self.skipWaiting(); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener("fetch", e => {

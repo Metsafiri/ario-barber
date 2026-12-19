@@ -204,7 +204,7 @@ function render(){
   else if(conn!=="ok"||owner===null) main=`<p class="bb-empty">در حال بارگذاری…</p>`;
   else if(!owner) main=`<p class="bb-empty">این پنل فقط برای آرایشگر (صاحب برنامه) باز می‌شود.</p>`;
   else main = V.tab==="req"?pReq():V.tab==="day"?pDay():pAvail();
-  app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><i class="pole" aria-hidden="true"></i>پنل آرایشگر</div>
+  app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><img src="../icons/logo-face.svg" alt="">پنل آرایشگر</div>
      <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+b.s.price,0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
    <main class="bb-main">${main}</main>
    <nav class="bb-nav"><div class="bb-in">
