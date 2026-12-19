@@ -1,7 +1,7 @@
 // Ario Barber — barber panel (#barber)
 window.ArioBarber = {boot(){
 const A = window.ARIO;
-const {SERVICES,HOURS,STEP,STATUS,dstr,parseD,toMin,toT,slotKeys,svc,fa,money,jd,dayLabel,esc,okDate,okTime,okStatus,okItem} = A;
+const {SERVICES,HOURS,STEP,STATUS,dstr,parseD,toMin,toT,slotKeys,svc,fa,en,money,jd,dayLabel,esc,okDate,okTime,okStatus,okItem} = A;
 const $ = i => document.getElementById(i);
 const app = $("app");
 document.title = "Ario Barber — پنل آرایشگر";
@@ -37,7 +37,7 @@ function freeFor(b, date, extra=new Set()){
   const h=HOURS[parseD(date).getDay()]; if(!h) return [];
   const today=dstr(new Date())===date, out=[];
   for(let m=h[0]*60; m+b.s.min<=h[1]*60; m+=STEP){
-    if(today && m<nowM()) continue;
+    if(today && m+(b.id?0:STEP-1)<nowM()) continue; // a walk-in may start in the current half hour
     const t=toT(m), keys=slotKeys(date,t,b.s.min);
     const bad=keys.some(k=>blocks.has(k) || extra.has(k) || (claims.get(k)||[]).some(c=>c.bid!==b.id && isLive(c.bid)));
     if(!bad) out.push(t);
@@ -69,7 +69,8 @@ async function run(fn){
   if(busy) return; busy=true; toast("در حال ذخیره…");
   try{ await fn(); sheet=null; toast("ذخیره شد"); }
   catch(e){
-    if(["slot_taken","changed"].includes(e?.message)){ sheet=null; toast("این نوبت یا زمان همین الان تغییر کرد؛ دوباره بررسی کنید.", true); }
+    if(["slot_taken","changed"].includes(e?.message)){ if(sheet?.kind==="add") sheet.time=null; else sheet=null; toast("این نوبت یا زمان همین الان تغییر کرد؛ دوباره بررسی کنید.", true); }
+    else if(e?.code==="PGRST202") toast("پایگاه داده هنوز به‌روز نشده است؛ فایل supabase.sql را دوباره اجرا کنید.", true);
     else toast("ذخیره نشد. دوباره تلاش کنید.", true);
   }
   finally{ busy=false; render(); }
@@ -83,6 +84,25 @@ const approve = (b, moves=[], note="") => run(async()=>{
 const moveTo = (b,date,time,note) => run(async()=>{ if(API) return API.move(b.id,date,time,note); await setClaims(b,date,time); await decide(b,{status:"moved",date,time,note}); });
 const reject = (b,note) => run(async()=>{ if(API) return API.reject(b.id,note); await decide(b,{status:"rejected",note}); await dropClaims(b); });
 const done = b => run(async()=>{ if(API) return API.done(b.id); await decide(b,{status:"done",note:b.msg}); });
+// a customer who phoned or walked in: confirmed straight away
+const addReady = f => !!(f.time && f.name.trim().length>=2 && (!svc(f.svc)?.home || f.address.trim().length>=5));
+function addBooking(){
+  const f=sheet, s=svc(f.svc), phone=en(f.phone).replace(/[\s()-]/g,"");
+  if(busy || !s || !addReady(f)) return;
+  if(phone && !/^\+?\d{10,14}$/.test(phone)){ $("ad-err").textContent="شمارهٔ تلفن کامل نیست؛ با کد وارد کنید یا خالی بگذارید."; $("ad-phone").focus(); return; }
+  if(!freeFor({id:null,s},f.date).includes(f.time)){ f.time=null; render(); toast("این زمان همین الان پر شد؛ زمان دیگری انتخاب کنید.", true); return; }
+  const name=f.name.trim(), id="m"+Date.now().toString(36)+Math.random().toString(36).slice(2,7), keys=slotKeys(f.date,f.time,s.min);
+  const it={id,service:s.id,rank:s.rank,date:f.date,time:f.time,origDate:f.date,origTime:f.time,slots:keys,status:"pending",created:Date.now(),note:f.note.trim(),address:s.home?f.address.trim():"",addrNote:"",drinks:[],drinkOther:"",byBarber:true};
+  return run(async()=>{
+    if(API) await API.add(it,name,phone);
+    else {
+      for(const k of keys) await db.doc("taken/"+k+"_"+id).set({slot:k,date:f.date,rank:s.rank,bid:id,uid:id});
+      await decide(it,{status:"approved"});
+      await db.doc("bookings/"+id).set({name,phone,items:[it],updated:Date.now()});
+    }
+    V.tab="day"; V.day=f.date;
+  });
+}
 const toggleBlock = (date,slot) => run(async()=>{ if(API) return API.block([slot],!blocks.has(slot)); blocks.has(slot) ? await db.doc("blocks/"+slot).delete() : await db.doc("blocks/"+slot).set({slot,date}); });
 const blockDay = (date,on) => run(async()=>{
   const h=HOURS[parseD(date).getDay()]; if(!h) return;
@@ -95,11 +115,11 @@ const blockDay = (date,on) => run(async()=>{
 });
 
 /* ---------- ui pieces ---------- */
-function toast(t,err){ let e=$("bb-toast"); if(!e){ e=document.createElement("div"); e.id="bb-toast"; e.setAttribute("role","status"); document.body.append(e); } e.textContent=t; e.className=err?"on err":"on"; clearTimeout(e._t); e._t=setTimeout(()=>e.className="",2200); }
+function toast(t,err){ let e=$("bb-toast"); if(!e){ e=document.createElement("div"); e.id="bb-toast"; e.setAttribute("role","status"); document.body.append(e); } e.textContent=t; e.className=err?"on err":"on"; clearTimeout(e._t); e._t=setTimeout(()=>e.className="",err?4500:2200); }
 
 function detail(b){
   const dr=[...(b.drinks||[]),b.drinkOther].filter(Boolean).join("، ");
-  return `<div class="bb-who"><b>${esc(b.name)}</b> · <a href="tel:${esc(b.phone)}" dir="ltr">${esc(fa(b.phone))}</a></div>
+  return `<div class="bb-who"><b>${esc(b.name)}</b>${b.phone?` · <a href="tel:${esc(b.phone)}" dir="ltr">${esc(fa(b.phone))}</a>`:""}${b.byBarber?` <span class="bb-st">تلفنی</span>`:""}</div>
    <div class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · ${money(b.s.price)}</div>
    ${b.address?`<div class="bb-meta">آدرس: ${esc(b.address)}${b.addrNote?"، "+esc(b.addrNote):""}</div>`:""}
    ${dr?`<div class="bb-meta">پذیرایی: ${esc(dr)}</div>`:""}
@@ -167,34 +187,52 @@ function pAvail(){
    <p class="bb-lead" style="margin-top:14px"><span class="bb-key bk"></span> رزرو شده <span class="bb-key pd"></span> در انتظار <span class="bb-key bl"></span> بسته</p>`;
 }
 
+// customers added by the barber do not have the app, so it cannot tell them about a change
+const CALL='<p class="bb-call">این نوبت را خودتان ثبت کرده‌اید؛ برای خبر دادن تغییر، با مشتری تماس بگیرید.</p>';
+function pAdd(){
+  const f=sheet, s=svc(f.svc), ts=s?freeFor({id:null,s},f.date):[];
+  if(f.time && !ts.includes(f.time)) f.time=null;
+  return `<h3>ثبت نوبت تلفنی</h3><p class="bb-meta">برای مشتری‌ای که تماس گرفته یا حضوری آمده است. نوبت همان لحظه قطعی می‌شود.</p>
+     <label class="bb-f">خدمت<select id="ad-svc"><option value="">انتخاب کنید…</option>${SERVICES.map(x=>`<option value="${x.id}"${f.svc===x.id?" selected":""}>${esc(x.name)} · ${fa(x.min)} دقیقه</option>`).join("")}</select></label>
+     ${s?`${dayChips(f.date,"data-sd")}${ts.length?`<div class="bb-times">${ts.map(t=>`<button class="bb-t" data-st="${t}" aria-pressed="${f.time===t}">${fa(t)}</button>`).join("")}</div>`:`<p class="bb-empty">زمان آزادی در این روز نیست.</p>`}`:""}
+     <label class="bb-f">نام مشتری<input id="ad-name" maxlength="80" autocomplete="off" value="${esc(f.name)}"></label>
+     <label class="bb-f">شمارهٔ تلفن (اختیاری)<input id="ad-phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" value="${esc(f.phone)}"></label>
+     ${s?.home?`<label class="bb-f">آدرس<textarea id="ad-address" maxlength="500">${esc(f.address)}</textarea></label>`:""}
+     <label class="bb-f">یادداشت (اختیاری)<input id="ad-note" maxlength="500" autocomplete="off" value="${esc(f.note)}"></label>
+     <p class="err" id="ad-err" role="alert"></p>
+     <div class="bb-act"><button class="bb-b ok" id="sh-go" ${addReady(f)?"":"disabled"}>ثبت نوبت</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
+}
+const wrapSheet = body => `<div class="bb-ov" id="sh-ov"><div class="bb-sheet" role="dialog" aria-modal="true">${body}</div></div>`;
+
 function pSheet(){
   if(!sheet) return "";
+  if(sheet.kind==="add") return wrapSheet(pAdd());
   const b=B.find(x=>x.id===sheet.id); if(!b) return "";
   let body="";
   if(sheet.kind==="move"){
     if(!sheet.date) sheet.date=b.date;
     const ts=freeFor(b,sheet.date);
-    body=`<h3>زمان جدید برای ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · الان: ${esc(longDate(b.date))} ${fa(b.time)}</p>
+    body=`<h3>زمان جدید برای ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · الان: ${esc(longDate(b.date))} ${fa(b.time)}</p>${b.byBarber?CALL:""}
      ${dayChips(sheet.date,"data-sd")}
      ${ts.length?`<div class="bb-times">${ts.map(t=>`<button class="bb-t" data-st="${t}" aria-pressed="${sheet.time===t}">${fa(t)}</button>`).join("")}</div>`:`<p class="bb-empty">زمان آزادی در این روز نیست.</p>`}
      <label class="bb-f">پیام به مشتری (اختیاری)<input id="sh-note" value="${esc(sheet.note||"")}" placeholder="مثلاً: ساعت قبلی پر شده بود"></label>
      <div class="bb-act"><button class="bb-b ok" id="sh-go" ${sheet.time?"":"disabled"}>ثبت زمان جدید</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
   } else if(sheet.kind==="reject"){
-    body=`<h3>${b.st==="pending"?"رد درخواست":"لغو نوبت"} ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${esc(longDate(b.date))} ${fa(b.time)}</p>
+    body=`<h3>${b.st==="pending"?"رد درخواست":"لغو نوبت"} ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${esc(longDate(b.date))} ${fa(b.time)}</p>${b.byBarber?CALL:""}
      <label class="bb-f">دلیل یا پیام به مشتری (اختیاری)<input id="sh-note" value="${esc(sheet.note||"")}" placeholder="مثلاً: آرایشگر در این ساعت در دسترس نیست"></label>
      <div class="bb-act"><button class="bb-b no" id="sh-go">${b.st==="pending"?"رد درخواست":"لغو نوبت"}</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
   } else if(sheet.kind==="bump"){
     body=`<h3>تأیید نوبت ویژهٔ ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${esc(longDate(b.date))} ${range(b.time,b.s.min)}</p>
      <p>این نوبت‌ها به اولین زمان آزاد بعدی منتقل می‌شوند و به مشتری اطلاع داده می‌شود:</p>
-     ${sheet.moves.map(m=>`<div class="bb-mvrow"><b>${esc(m.b.name)}</b> · ${esc(m.b.s.name)}<br>${fa(m.b.time)} ← ${m.date?esc(longDate(m.date))+" "+fa(m.time):"<span class='bb-warn'>زمان آزادی پیدا نشد</span>"}</div>`).join("")}
+     ${sheet.moves.map(m=>`<div class="bb-mvrow"><b>${esc(m.b.name)}</b> · ${esc(m.b.s.name)}<br>${fa(m.b.time)} ← ${m.date?esc(longDate(m.date))+" "+fa(m.time):"<span class='bb-warn'>زمان آزادی پیدا نشد</span>"}${m.b.byBarber?CALL:""}</div>`).join("")}
      <label class="bb-f">پیام به مشتری ویژه (اختیاری)<input id="sh-note" value="${esc(sheet.note||"")}"></label>
      <div class="bb-act"><button class="bb-b ok" id="sh-go" ${sheet.moves.every(m=>m.date)?"":"disabled"}>تأیید و جابه‌جایی</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
   }
-  return `<div class="bb-ov" id="sh-ov"><div class="bb-sheet" role="dialog" aria-modal="true">${body}</div></div>`;
+  return wrapSheet(body);
 }
 
 function render(){
-  const y=scrollY;
+  const y=scrollY, sy=document.querySelector(".bb-sheet")?.scrollTop||0;
   const pendN=B.filter(b=>b.st==="pending" && b.date>=dstr(new Date())).length;
   document.title=(pendN?"("+fa(pendN)+") ":"")+"پنل آرایشگر — آریو";
   const today=dstr(new Date()), tc=B.filter(b=>b.date===today&&(CONF.includes(b.st)||b.st==="done"));
@@ -203,7 +241,7 @@ function render(){
   else if(conn==="err") main=`<p class="bb-empty">اتصال به پایگاه داده برقرار نشد. اینترنت و تنظیمات را بررسی کنید.</p><div class="bb-act" style="justify-content:center"><button class="bb-b" data-retry="1">تلاش دوباره</button></div>`;
   else if(conn!=="ok"||owner===null) main=`<p class="bb-empty">در حال بارگذاری…</p>`;
   else if(!owner) main=`<p class="bb-empty">این پنل فقط برای آرایشگر (صاحب برنامه) باز می‌شود.</p>`;
-  else main = V.tab==="req"?pReq():V.tab==="day"?pDay():pAvail();
+  else main = (V.tab==="av"?"":`<button class="bb-b ok bb-add" data-add="1">+ ثبت نوبت تلفنی</button>`)+(V.tab==="req"?pReq():V.tab==="day"?pDay():pAvail());
   app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><img src="../icons/logo-face.svg" alt="">پنل آرایشگر</div>
      <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+b.s.price,0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
    <main class="bb-main">${main}</main>
@@ -212,18 +250,19 @@ function render(){
      <button data-tab="day" aria-current="${V.tab==="day"}">برنامهٔ روز</button>
      <button data-tab="av" aria-current="${V.tab==="av"}">ساعات کاری</button></div></nav>
    ${pSheet()}`;
-  scrollTo(0,y);
+  scrollTo(0,y); const sh=document.querySelector(".bb-sheet"); if(sh) sh.scrollTop=sy;
 }
 
 /* ---------- events ---------- */
 const find = id => B.find(b=>b.id===id);
 document.addEventListener("click",e=>{
-  if(e.target.id==="sh-ov"){ sheet=null; render(); return; }
+  if(e.target.id==="sh-ov"){ if(sheet?.kind==="add") return; sheet=null; render(); return; }
   const t=e.target.closest("button"); if(!t) return;
   const d=t.dataset;
   if(d.tab){ V.tab=d.tab; sheet=null; render(); scrollTo(0,0); }
   else if(d.retry) location.reload();
   else if(d.out) window.ARIO_LOGIN.signOut();
+  else if(d.add){ sheet={kind:"add",svc:"",date:V.tab==="day"?V.day:dstr(new Date()),time:null,name:"",phone:"",address:"",note:""}; render(); }
   else if(d.day){ V.day=d.day; render(); }
   else if(d.ap){ const b=find(d.ap); const hard=overlaps(b).filter(x=>CONF.includes(x.st));
     if(!hard.length) approve(b);
@@ -236,17 +275,21 @@ document.addEventListener("click",e=>{
   else if(d.bl){ toggleBlock(V.day,d.bl); }
   else if(d.bday){ blockDay(V.day,d.bday==="1"); }
   else if(t.id==="sh-x"){ sheet=null; render(); }
+  else if(t.id==="sh-go"&&sheet.kind==="add") addBooking();
   else if(t.id==="sh-go"){ const b=find(sheet.id), note=($("sh-note")?.value||"").trim();
     if(sheet.kind==="move") moveTo(b,sheet.date,sheet.time,note);
     else if(sheet.kind==="reject") reject(b,note);
     else if(sheet.kind==="bump") approve(b,sheet.moves,note); }
 });
-document.addEventListener("input",e=>{ if(e.target.id==="sh-note"&&sheet) sheet.note=e.target.value; });
+document.addEventListener("input",e=>{ if(e.target.id==="sh-note"&&sheet) sheet.note=e.target.value;
+  const k={"ad-name":"name","ad-phone":"phone","ad-address":"address","ad-note":"note"}[e.target.id];
+  if(k&&sheet?.kind==="add"){ sheet[k]=e.target.value; $("ad-err").textContent=""; $("sh-go").disabled=!addReady(sheet); } });
+document.addEventListener("change",e=>{ if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } });
 addEventListener("keydown",e=>{ if(e.key==="Escape"&&sheet){ sheet=null; render(); } });
 addEventListener("claude:export",e=>e.detail.setRows("#app",B.filter(b=>b.st!=="cancelled").map(b=>({تاریخ:longDate(b.date),ساعت:fa(b.time),مشتری:b.name,تلفن:b.phone,خدمت:b.s.name,وضعیت:STATUS[b.st]||b.st,آدرس:b.address||"",توضیح:b.note||""}))));
 
 /* ---------- data ---------- */
-let rt=0; const later=()=>{ clearTimeout(rt); rt=setTimeout(()=>{ rebuild(); if(!(document.activeElement&&document.activeElement.id==="sh-note")) render(); },60); };
+let rt=0; const later=()=>{ clearTimeout(rt); rt=setTimeout(()=>{ rebuild(); if(!document.activeElement?.matches?.(".bb-sheet input,.bb-sheet textarea,.bb-sheet select")) render(); },60); };
 async function connect(){
   const timer=setTimeout(()=>{ if(conn==="connecting"){ toast("اتصال کند است…"); } },10000);
   try{

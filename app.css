@@ -3,7 +3,7 @@
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Vazirmatn",Tahoma,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:"Lalezar","Vazirmatn",sans-serif;font-weight:400;line-height:1.15;margin:0}
-button,input,textarea{font:inherit;color:inherit}
+button,input,textarea,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--red);outline-offset:2px}
 .pole{background:repeating-linear-gradient(135deg,var(--red) 0 22px,#fff 22px 34px,var(--blue) 34px 56px,#fff 56px 68px)}
@@ -74,7 +74,7 @@ h3.sec{font:700 16px "Vazirmatn";margin:22px 0 10px}
 
 label.f{display:grid;gap:4px;font-weight:700;font-size:15px;margin-bottom:14px}
 label.f small{font-weight:400;color:var(--mut)}
-input,textarea{font-size:16px;padding:11px 12px;border:2px solid var(--line);border-radius:10px;background:var(--bg);min-height:46px;width:100%}
+input,textarea,select{font-size:16px;padding:11px 12px;border:2px solid var(--line);border-radius:10px;background:var(--bg);min-height:46px;width:100%}
 textarea{min-height:90px;resize:vertical}
 input[type=tel]{direction:ltr;text-align:right}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -164,6 +164,8 @@ input[type=tel]{direction:ltr;text-align:right}
 .bb-t{min-height:44px;border-radius:10px;border:2px solid var(--line);background:var(--bg);font-weight:700}
 .bb-t[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
 .bb-f{display:grid;gap:4px;font-weight:700;font-size:14px;margin-top:6px}
+.bb-add{display:block;width:100%;margin-bottom:12px}
+.bb-call{color:var(--wait);font-size:14px;font-weight:600;margin:0}
 .bb-mvrow{background:var(--pan);border-radius:10px;padding:8px 12px;font-size:15px}
 #bb-toast{position:fixed;bottom:80px;inset-inline:0;margin:auto;width:max-content;max-width:90vw;background:#141414;color:#fff;padding:10px 18px;border-radius:22px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
 #bb-toast.on{opacity:1}#bb-toast.err{background:var(--redi)}

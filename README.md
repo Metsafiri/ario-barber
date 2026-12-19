@@ -31,6 +31,11 @@ Do these in order. Menu names in Supabase may differ slightly.
 
 Used the first version with Supabase? Running the new `supabase.sql` locks the old open `docs` table. Its bookings are kept there but do not appear in the apps. Upload the new files at the same time, because the old ones stop working.
 
+### Customers who phone or walk in
+In the barber panel, tap **+ ثبت نوبت تلفنی**, then choose the service, day and time and enter the name. The phone number is optional. The booking is confirmed at once and nobody else can take that time. These customers do not see the booking in the app, so call them if you move or cancel it.
+
+If you set up Supabase before this was added, run `supabase.sql` again. It keeps existing bookings.
+
 ### What is protected
 - A customer can read only their own bookings. Other people's bookings show only as taken times, without names.
 - Only accounts in the `barbers` table can open the panel, approve, move, reject or close times.

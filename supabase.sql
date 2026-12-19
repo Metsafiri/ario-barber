@@ -32,7 +32,7 @@ create table if not exists public.bookings (
   id          uuid primary key default gen_random_uuid(),
   user_id     uuid references auth.users on delete set null,
   name        text not null check (char_length(name) between 2 and 80),
-  phone       text not null check (phone ~ '^\+?[0-9]{10,14}$'),
+  phone       text not null, -- checked below
   service     text not null,
   minutes     int  not null,
   vip         boolean not null,
@@ -50,6 +50,11 @@ create table if not exists public.bookings (
   barber_note text not null default '',
   created_at  timestamptz not null default now()
 );
+-- Bookings the barber adds for customers who phone or walk in: no account, and the phone may be empty.
+alter table public.bookings add column if not exists by_barber boolean not null default false;
+alter table public.bookings drop constraint if exists bookings_phone_check;
+alter table public.bookings add constraint bookings_phone_check
+  check (phone ~ '^\+?[0-9]{10,14}$' or (by_barber and phone = ''));
 create index if not exists bookings_user on public.bookings (user_id, created_at);
 create index if not exists bookings_date on public.bookings (date);
 
@@ -168,6 +173,7 @@ begin
   select * into s from public.services where id = p_service;
   if not found or s.minutes is distinct from p_minutes then raise exception 'service_mismatch'; end if;
   if char_length(array_to_string(p_drinks, ',')) > 500 then raise exception 'bad_input'; end if;
+  if p_phone is null or p_phone !~ '^\+?[0-9]{10,14}$' then raise exception 'bad_input'; end if;
   perform public.ario_check_time(p_date, p_time, s.minutes);
   perform public.ario_lock();
 
@@ -228,6 +234,27 @@ begin
   perform public.ario_confirm(p_id, b.date, b.time, 'approved', p_note, false);
 end $$;
 
+-- A booking the barber makes for a customer who phoned or walked in. Confirmed at once; the time must be free.
+create or replace function public.barber_book(
+  p_service text, p_minutes int, p_date date, p_time time, p_name text,
+  p_phone text default '', p_address text default '', p_note text default ''
+) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare s public.services; v_id uuid;
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  select * into s from public.services where id = p_service;
+  if not found or s.minutes is distinct from p_minutes then raise exception 'service_mismatch'; end if;
+  perform public.ario_check_time(p_date, p_time, s.minutes);
+  perform public.ario_lock();
+  insert into public.bookings (by_barber, name, phone, service, minutes, vip, date, time, orig_date, orig_time, address, note)
+  values (true, trim(p_name), coalesce(p_phone, ''), s.id, s.minutes, s.vip, p_date, p_time, p_date, p_time,
+          coalesce(p_address, ''), coalesce(p_note, ''))
+  returning id into v_id;
+  perform public.ario_confirm(v_id, p_date, p_time, 'approved', '', true);
+  return v_id;
+end $$;
+
 create or replace function public.barber_move(p_id uuid, p_date date, p_time time, p_note text default '') returns void
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -282,6 +309,7 @@ revoke execute on function
   public.ario_check_time(date, time, int), public.ario_confirm(uuid, date, time, text, text, boolean),
   public.book(text, int, date, time, text, text, text, text, text[], text, text),
   public.cancel_booking(uuid), public.barber_approve(uuid, text, jsonb, text),
+  public.barber_book(text, int, date, time, text, text, text, text),
   public.barber_move(uuid, date, time, text), public.barber_reject(uuid, text),
   public.barber_done(uuid), public.barber_block(text[], boolean)
 from public, anon, authenticated;
@@ -289,6 +317,7 @@ grant execute on function
   public.is_barber(),
   public.book(text, int, date, time, text, text, text, text, text[], text, text),
   public.cancel_booking(uuid), public.barber_approve(uuid, text, jsonb, text),
+  public.barber_book(text, int, date, time, text, text, text, text),
   public.barber_move(uuid, date, time, text), public.barber_reject(uuid, text),
   public.barber_done(uuid), public.barber_block(text[], boolean)
 to authenticated;

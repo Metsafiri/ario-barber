@@ -45,7 +45,7 @@ window.ARIO_BACKEND = {
     const all = async build => { const out=[]; for(;;){ const rows=must(await build().range(out.length, out.length+999)); if(!rows.length) return out; out.push(...rows); } };
     const toItem = r => { const date=r.orig_date, time=r.orig_time.slice(0,5), s=window.ARIO.svc(r.service);
       return { id:r.id, service:r.service, rank:s?.rank||(r.vip?1:9), date, time, origDate:date, origTime:time, slots:[],
-        status:r.status==="cancelled"?"cancelled":"pending", created:Date.parse(r.created_at), note:r.note, address:r.address, addrNote:r.addr_note, drinks:r.drinks, drinkOther:r.drink_other }; };
+        status:r.status==="cancelled"?"cancelled":"pending", created:Date.parse(r.created_at), note:r.note, address:r.address, addrNote:r.addr_note, drinks:r.drinks, drinkOther:r.drink_other, byBarber:!!r.by_barber }; };
 
     let turn = 0;
     const pull = async () => {
@@ -118,6 +118,7 @@ window.ARIO_BACKEND = {
       book: (it, name, phone) => call("book", { p_service:it.service, p_minutes:window.ARIO.svc(it.service).min, p_date:it.date, p_time:it.time, p_name:name, p_phone:phone,
         p_address:it.address, p_addr_note:it.addrNote, p_drinks:it.drinks, p_drink_other:it.drinkOther, p_note:it.note }),
       cancel: id => call("cancel_booking", { p_id:id }),
+      add: (it, name, phone) => call("barber_book", { p_service:it.service, p_minutes:window.ARIO.svc(it.service).min, p_date:it.date, p_time:it.time, p_name:name, p_phone:phone, p_address:it.address, p_note:it.note }),
       approve: (id, note, moves, moveNote) => call("barber_approve", { p_id:id, p_note:note, p_moves:moves, p_move_note:moveNote }),
       move: (id, date, time, note) => call("barber_move", { p_id:id, p_date:date, p_time:time, p_note:note }),
       reject: (id, note) => call("barber_reject", { p_id:id, p_note:note }),
