@@ -2,8 +2,8 @@
 // Test mode (default): data stays on this phone/browser only.
 // Shared mode: fill in SUPABASE_URL and SUPABASE_KEY below (see README.md).
 window.ARIO_BACKEND = {
-  SUPABASE_URL: "",   // e.g. "https://abcd1234.supabase.co"
-  SUPABASE_KEY: "",   // the project's "anon public" key
+  SUPABASE_URL: "https://obeoctekbpmudkuzrwvy.supabase.co",
+  SUPABASE_KEY: "sb_publishable_O2OLvJCpVLYoqYAJAJ3MhQ_wFxrzoAs", // public key, safe to publish; never a secret key
   BARBER_PIN: "1234"  // test mode only; in shared mode the barber signs in with email and password
 };
 
