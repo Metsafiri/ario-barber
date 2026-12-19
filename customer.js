@@ -104,7 +104,7 @@ function pHome(){
    <div class="top"><div class="brand"><img src="icons/logo-face.svg" alt="">آرایشگاه آریو</div>
      <div class="clock" aria-live="off"><b id="clk-t"></b><span id="clk-d"></span></div></div>
    <div class="hero">
-     <div class="logo"><img class="ring" src="icons/logo-ring.svg" alt=""><img src="icons/logo-face.svg" alt="لوگوی آریو"></div>
+     <div class="logo"><img class="tools" src="icons/logo-tools.svg" alt=""><img class="ring" src="icons/logo-ring.svg" alt=""><img src="icons/logo-face.svg" alt="لوگوی آریو"><img class="tools" src="icons/logo-banner.svg" alt=""></div>
      <h1>خوش آمدید</h1>
      <p>نوبتت را در چند ثانیه رزرو کن؛ بقیه‌اش با ما.</p>
      <button class="cta" data-go="svc">رزرو نوبت</button>
