@@ -1,0 +1,49 @@
+# آرایشگاه آریو — Ario Barber
+
+Two phone apps that install from a link (PWA), for Android and iPhone:
+
+| App | Address after GitHub Pages is on |
+|---|---|
+| Customer (مشتری) | `https://<your-username>.github.io/ario-barber/` |
+| Barber (آرایشگر) | `https://<your-username>.github.io/ario-barber/barber/` — PIN `1234` in test mode, email and password in shared mode |
+
+## Install on a phone
+- **iPhone:** open the link in Safari → Share button → **Add to Home Screen**.
+- **Android:** open the link in Chrome → tap **Install**, or menu ⋮ → **Install app**.
+
+## Test mode (default)
+With no database set, bookings are saved **on that phone only**. To try the whole flow, open both apps on the same phone: book as a customer, then approve in the barber app.
+
+## Shared mode (customers and barber on different phones)
+Do these in order. Menu names in Supabase may differ slightly.
+
+1. Create a free project at https://supabase.com.
+2. **SQL Editor** → paste everything from `supabase.sql` → **Run**.
+3. **Authentication → Sign In / Providers** → turn on **Allow anonymous sign-ins**. This is how customers are signed in, without typing anything.
+4. **Authentication → Users → Add user** → your email and a strong password, with **Auto Confirm User** ticked.
+5. **SQL Editor** → run this with your own email, to make that account the barber:
+   ```sql
+   insert into public.barbers (user_id)
+   select id from auth.users where email = 'you@example.com';
+   ```
+6. **Project Settings → API**: copy the **Project URL** and the **anon public** key into `SUPABASE_URL` and `SUPABASE_KEY` in `store.js`. Never use the `service_role` or secret key there: it skips all protection.
+7. Upload all the files. The site updates in about a minute.
+
+Used the first version with Supabase? Running the new `supabase.sql` locks the old open `docs` table. Its bookings are kept there but do not appear in the apps. Upload the new files at the same time, because the old ones stop working.
+
+### What is protected
+- A customer can read only their own bookings. Other people's bookings show only as taken times, without names.
+- Only accounts in the `barbers` table can open the panel, approve, move, reject or close times.
+- The database refuses two bookings for the same time, even at the same instant. A VIP request may overlap a normal booking until the barber approves it and the normal one is moved.
+- A customer can have 5 active bookings at once.
+
+### Limits to know
+- Phone numbers are not verified.
+- A customer who changes phone or clears browser data no longer sees their bookings. The barber still does.
+- Someone determined could create many accounts and send fake requests. Supabase offers CAPTCHA protection for sign-ins; the app does not support it yet.
+
+## Change services, prices or hours
+Edit `config.js` (`SERVICES`, `HOURS`, `DRINKS`). In shared mode, if you add a service or change its duration or `vip`, make the same change in the list at the top of `supabase.sql` and run it again. Otherwise the database refuses bookings for that service.
+
+## Files
+`index.html` customer app · `barber/index.html` barber app · `customer.js`, `barber.js` app logic · `config.js` settings · `store.js` storage and sign-in · `supabase.sql` database and its rules · `sw.js` offline support · `app.css` styles · `icons/`

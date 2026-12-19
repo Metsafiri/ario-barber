@@ -1,0 +1,270 @@
+// Ario Barber — barber panel (#barber)
+window.ArioBarber = {boot(){
+const A = window.ARIO;
+const {SERVICES,HOURS,STEP,STATUS,dstr,parseD,toMin,toT,slotKeys,svc,fa,money,jd,dayLabel,esc,okDate,okTime,okStatus,okItem} = A;
+const $ = i => document.getElementById(i);
+const app = $("app");
+document.title = "Ario Barber — پنل آرایشگر";
+document.body.classList.add("bb");
+
+let V = {tab:"req", day:dstr(new Date())};
+let db=null, conn="connecting", owner=null;
+let custs=[], decs=new Map(), claims=new Map(), byBid=new Map(), blocks=new Set();
+let B=[];          // all bookings, flattened
+let sheet=null;    // open dialog state
+let busy=false;
+
+const WEEK = () => { const out=[],d=new Date(); d.setHours(0,0,0,0); for(let i=0;i<7;i++){ const x=new Date(d); x.setDate(d.getDate()+i); out.push(dstr(x)); } return out; };
+const longDate = d => dayLabel(d)+"، "+jd(d,{day:"numeric",month:"long"});
+const range = (t,min) => fa(t)+" تا "+fa(toT(toMin(t)+min));
+const nowM = () => { const n=new Date(); return n.getHours()*60+n.getMinutes(); };
+const ACTIVE = ["pending","approved","moved"];
+const CONF = ["approved","moved"];
+
+function rebuild(){
+  B=[];
+  for(const c of custs) for(const it of (Array.isArray(c.items)?c.items:[])){
+    if(!okItem(it)) continue;
+    const d=decs.get(it.id), s=svc(it.service)||{name:it.service,min:30,price:0,rank:9};
+    const st = it.status==="cancelled" ? "cancelled" : (okStatus(d?.status)?d.status:"pending");
+    const date=okDate(d?.date)?d.date:it.date, time=okTime(d?.time)?d.time:it.time;
+    B.push({...it, uid:c.uid, name:c.name||"", phone:c.phone||"", st, date, time, s, rank:Number(it.rank)||s.rank, keys:slotKeys(date,time,s.min), msg:d?.note||""});
+  }
+}
+const overlaps = (b,keys=b.keys) => B.filter(x=>x.id!==b.id && ACTIVE.includes(x.st) && x.keys.some(k=>keys.includes(k)));
+
+function freeFor(b, date, extra=new Set()){
+  const h=HOURS[parseD(date).getDay()]; if(!h) return [];
+  const today=dstr(new Date())===date, out=[];
+  for(let m=h[0]*60; m+b.s.min<=h[1]*60; m+=STEP){
+    if(today && m<nowM()) continue;
+    const t=toT(m), keys=slotKeys(date,t,b.s.min);
+    const bad=keys.some(k=>blocks.has(k) || extra.has(k) || (claims.get(k)||[]).some(c=>c.bid!==b.id && isLive(c.bid)));
+    if(!bad) out.push(t);
+  }
+  return out;
+}
+const isLive = bid => { const x=B.find(y=>y.id===bid); return !x || ACTIVE.includes(x.st); };
+function nextFree(b, extra){
+  for(const d of WEEK()){
+    if(d<b.date) continue;
+    const ts=freeFor(b,d,extra).filter(t=> d>b.date || toMin(t)>=toMin(b.time));
+    if(ts.length) return {date:d,time:ts[0]};
+  }
+  return null;
+}
+
+/* ---------- writes ---------- */
+const API=window.ARIO_API; // shared mode: changes go through the database's own checks
+const MOVED_NOTE="به دلیل یک نوبت ویژه، زمان شما جابه‌جا شد. پوزش می‌خواهیم.";
+async function setClaims(b, date, time){
+  const keys=slotKeys(date,time,b.s.min);
+  for(const k of keys) await db.doc("taken/"+k+"_"+b.id).set({slot:k,date,rank:b.rank,bid:b.id,uid:b.uid});
+  for(const c of (byBid.get(b.id)||[])) if(!keys.includes(c.slot)) await db.doc("taken/"+c.slot+"_"+b.id).delete().catch(()=>{});
+}
+async function dropClaims(b){ for(const c of (byBid.get(b.id)||[])) await db.doc("taken/"+c.slot+"_"+b.id).delete().catch(()=>{}); }
+const decide = (b, o) => db.doc("decisions/"+b.id).set({status:o.status, date:o.date||b.date, time:o.time||b.time, note:o.note||"", at:Date.now()});
+
+async function run(fn){
+  if(busy) return; busy=true; toast("در حال ذخیره…");
+  try{ await fn(); sheet=null; toast("ذخیره شد"); }
+  catch(e){
+    if(["slot_taken","changed"].includes(e?.message)){ sheet=null; toast("این نوبت یا زمان همین الان تغییر کرد؛ دوباره بررسی کنید.", true); }
+    else toast("ذخیره نشد. دوباره تلاش کنید.", true);
+  }
+  finally{ busy=false; render(); }
+}
+const approve = (b, moves=[], note="") => run(async()=>{
+  if(API) return API.approve(b.id,note,moves.map(m=>({id:m.b.id,date:m.date,time:m.time})),MOVED_NOTE);
+  for(const m of moves){ await setClaims(m.b,m.date,m.time); await decide(m.b,{status:"moved",date:m.date,time:m.time,note:MOVED_NOTE}); }
+  await setClaims(b,b.date,b.time);
+  await decide(b,{status:"approved",note});
+});
+const moveTo = (b,date,time,note) => run(async()=>{ if(API) return API.move(b.id,date,time,note); await setClaims(b,date,time); await decide(b,{status:"moved",date,time,note}); });
+const reject = (b,note) => run(async()=>{ if(API) return API.reject(b.id,note); await decide(b,{status:"rejected",note}); await dropClaims(b); });
+const done = b => run(async()=>{ if(API) return API.done(b.id); await decide(b,{status:"done",note:b.msg}); });
+const toggleBlock = (date,slot) => run(async()=>{ if(API) return API.block([slot],!blocks.has(slot)); blocks.has(slot) ? await db.doc("blocks/"+slot).delete() : await db.doc("blocks/"+slot).set({slot,date}); });
+const blockDay = (date,on) => run(async()=>{
+  const h=HOURS[parseD(date).getDay()]; if(!h) return;
+  if(API){ const ks=[]; for(let m=h[0]*60; m<h[1]*60; m+=STEP) ks.push(A.key(date,toT(m))); return API.block(ks,on); }
+  for(let m=h[0]*60; m<h[1]*60; m+=STEP){
+    const k=A.key(date,toT(m));
+    if(on){ if(!blocks.has(k) && !B.some(b=>ACTIVE.includes(b.st)&&b.keys.includes(k))) await db.doc("blocks/"+k).set({slot:k,date}); }
+    else if(blocks.has(k)) await db.doc("blocks/"+k).delete();
+  }
+});
+
+/* ---------- ui pieces ---------- */
+function toast(t,err){ let e=$("bb-toast"); if(!e){ e=document.createElement("div"); e.id="bb-toast"; e.setAttribute("role","status"); document.body.append(e); } e.textContent=t; e.className=err?"on err":"on"; clearTimeout(e._t); e._t=setTimeout(()=>e.className="",2200); }
+
+function detail(b){
+  const dr=[...(b.drinks||[]),b.drinkOther].filter(Boolean).join("، ");
+  return `<div class="bb-who"><b>${esc(b.name)}</b> · <a href="tel:${esc(b.phone)}" dir="ltr">${esc(fa(b.phone))}</a></div>
+   <div class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · ${money(b.s.price)}</div>
+   ${b.address?`<div class="bb-meta">آدرس: ${esc(b.address)}${b.addrNote?"، "+esc(b.addrNote):""}</div>`:""}
+   ${dr?`<div class="bb-meta">پذیرایی: ${esc(dr)}</div>`:""}
+   ${b.note?`<div class="bb-note">«${esc(b.note)}»</div>`:""}`;
+}
+
+function pReq(){
+  const pend=B.filter(b=>b.st==="pending" && (b.date>dstr(new Date()) || (b.date===dstr(new Date()) && toMin(b.time)+b.s.min>nowM())))
+    .sort((a,b)=>a.rank-b.rank || a.created-b.created);
+  if(!pend.length) return `<p class="bb-empty">درخواست جدیدی نیست. درخواست‌های تازه همین‌جا نمایش داده می‌شوند.</p>`;
+  return `<p class="bb-lead">به ترتیب اولویت خدمت. خدمات ویژه در صورت تداخل، نوبت‌های دیگر را جابه‌جا می‌کنند.</p>`+pend.map(b=>{
+    const ov=overlaps(b), hard=ov.filter(x=>CONF.includes(x.st)), soft=ov.filter(x=>x.st==="pending");
+    const canBump = b.s.vip && hard.length && hard.every(x=>x.rank>2);
+    return `<article class="bb-card${b.s.vip?" vip":""}">
+      <div class="bb-h"><span class="bb-rank">${fa(b.rank)}</span><b>${esc(longDate(b.date))} · ${range(b.time,b.s.min)}</b>${b.s.vip?`<span class="bb-tag">ویژه</span>`:""}</div>
+      ${detail(b)}
+      ${hard.length?`<div class="bb-warn">تداخل با نوبت تأییدشدهٔ ${hard.map(x=>esc(x.name)+" ("+fa(x.time)+")").join("، ")}${canBump?" — با تأیید، جابه‌جا می‌شوند.":" — زمان را جابه‌جا کنید."}</div>`:""}
+      ${soft.length?`<div class="bb-soft">هم‌زمان با درخواست ${soft.map(x=>esc(x.name)).join("، ")}</div>`:""}
+      <div class="bb-act">
+        <button class="bb-b ok" data-ap="${esc(b.id)}" ${hard.length&&!canBump?"disabled":""}>تأیید</button>
+        <button class="bb-b" data-mv="${esc(b.id)}">زمان دیگر</button>
+        <button class="bb-b no" data-rj="${esc(b.id)}">رد</button>
+      </div></article>`;
+  }).join("");
+}
+
+function dayChips(sel,attr){
+  return `<div class="bb-days">${WEEK().map(d=>{const n=B.filter(b=>b.date===d&&CONF.includes(b.st)).length;return `<button class="bb-day" ${attr}="${d}" aria-pressed="${sel===d}"><b>${esc(dayLabel(d))}</b><small>${jd(d,{day:"numeric",month:"short"})}</small><small>${HOURS[parseD(d).getDay()]?(n?fa(n)+" نوبت":"خالی"):"تعطیل"}</small></button>`}).join("")}</div>`;
+}
+
+function pDay(){
+  const d=V.day;
+  const list=B.filter(b=>b.date===d && [...CONF,"done","pending"].includes(b.st)).sort((a,b)=>a.time.localeCompare(b.time));
+  const conf=list.filter(b=>CONF.includes(b.st)||b.st==="done");
+  const rev=conf.reduce((n,b)=>n+b.s.price,0);
+  const drinks={}; conf.forEach(b=>[...(b.drinks||[]),b.drinkOther].filter(Boolean).forEach(x=>drinks[x]=(drinks[x]||0)+1));
+  const dk=Object.entries(drinks);
+  return dayChips(d,"data-day")+`
+   <div class="bb-kpis"><div><b>${fa(conf.length)}</b><small>نوبت قطعی</small></div><div><b>${money(rev)}</b><small>درآمد پیش‌بینی</small></div><div><b>${fa(list.filter(b=>b.st==="pending").length)}</b><small>در انتظار</small></div></div>
+   ${dk.length?`<div class="bb-drinks"><b>پذیرایی امروز:</b> ${dk.map(([k,n])=>esc(k)+" ×"+fa(n)).join("، ")}</div>`:""}
+   ${list.length?list.map(b=>`<article class="bb-row ${b.st}">
+      <div class="bb-time">${fa(b.time)}<small>${fa(toT(toMin(b.time)+b.s.min))}</small></div>
+      <div>${detail(b)}<span class="bb-st ${b.st}">${esc(STATUS[b.st]||b.st)}</span>
+       ${CONF.includes(b.st)?`<div class="bb-act"><button class="bb-b ok" data-dn="${esc(b.id)}">انجام شد</button><button class="bb-b" data-mv="${esc(b.id)}">جابه‌جایی</button><button class="bb-b no" data-rj="${esc(b.id)}">لغو</button></div>`:""}
+       ${b.st==="pending"?`<div class="bb-act"><button class="bb-b" data-tab="req">بررسی درخواست</button></div>`:""}
+      </div></article>`).join(""):`<p class="bb-empty">برای ${esc(longDate(d))} نوبتی ثبت نشده است.</p>`}`;
+}
+
+function pAvail(){
+  const d=V.day, h=HOURS[parseD(d).getDay()];
+  let grid="";
+  if(!h) grid=`<p class="bb-empty">این روز تعطیل است. ساعت‌های کاری را در config.js تغییر دهید.</p>`;
+  else{
+    const cells=[];
+    for(let m=h[0]*60; m<h[1]*60; m+=STEP){
+      const t=toT(m), k=A.key(d,t);
+      const bk=B.find(b=>CONF.includes(b.st)&&b.keys.includes(k)) || B.find(b=>b.st==="pending"&&b.keys.includes(k));
+      if(bk) cells.push(`<div class="bb-slot bk${bk.st==="pending"?" pd":""}"><b>${fa(t)}</b><small>${esc(bk.name)}</small></div>`);
+      else cells.push(`<button class="bb-slot${blocks.has(k)?" bl":""}" data-bl="${k}" aria-pressed="${blocks.has(k)}"><b>${fa(t)}</b><small>${blocks.has(k)?"بسته":"آزاد"}</small></button>`);
+    }
+    grid=`<div class="bb-grid">${cells.join("")}</div>`;
+  }
+  return dayChips(d,"data-day")+`<p class="bb-lead">روی زمان‌های آزاد بزنید تا برای مشتری بسته شوند (مثلاً استراحت یا کار شخصی). دوباره بزنید تا باز شوند.</p>
+   ${h?`<div class="bb-act" style="margin-bottom:12px"><button class="bb-b no" data-bday="1">بستن کل روز</button><button class="bb-b" data-bday="0">باز کردن کل روز</button></div>`:""}${grid}
+   <p class="bb-lead" style="margin-top:14px"><span class="bb-key bk"></span> رزرو شده <span class="bb-key pd"></span> در انتظار <span class="bb-key bl"></span> بسته</p>`;
+}
+
+function pSheet(){
+  if(!sheet) return "";
+  const b=B.find(x=>x.id===sheet.id); if(!b) return "";
+  let body="";
+  if(sheet.kind==="move"){
+    if(!sheet.date) sheet.date=b.date;
+    const ts=freeFor(b,sheet.date);
+    body=`<h3>زمان جدید برای ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · الان: ${esc(longDate(b.date))} ${fa(b.time)}</p>
+     ${dayChips(sheet.date,"data-sd")}
+     ${ts.length?`<div class="bb-times">${ts.map(t=>`<button class="bb-t" data-st="${t}" aria-pressed="${sheet.time===t}">${fa(t)}</button>`).join("")}</div>`:`<p class="bb-empty">زمان آزادی در این روز نیست.</p>`}
+     <label class="bb-f">پیام به مشتری (اختیاری)<input id="sh-note" value="${esc(sheet.note||"")}" placeholder="مثلاً: ساعت قبلی پر شده بود"></label>
+     <div class="bb-act"><button class="bb-b ok" id="sh-go" ${sheet.time?"":"disabled"}>ثبت زمان جدید</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
+  } else if(sheet.kind==="reject"){
+    body=`<h3>${b.st==="pending"?"رد درخواست":"لغو نوبت"} ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${esc(longDate(b.date))} ${fa(b.time)}</p>
+     <label class="bb-f">دلیل یا پیام به مشتری (اختیاری)<input id="sh-note" value="${esc(sheet.note||"")}" placeholder="مثلاً: آرایشگر در این ساعت در دسترس نیست"></label>
+     <div class="bb-act"><button class="bb-b no" id="sh-go">${b.st==="pending"?"رد درخواست":"لغو نوبت"}</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
+  } else if(sheet.kind==="bump"){
+    body=`<h3>تأیید نوبت ویژهٔ ${esc(b.name)}</h3><p class="bb-meta">${esc(b.s.name)} · ${esc(longDate(b.date))} ${range(b.time,b.s.min)}</p>
+     <p>این نوبت‌ها به اولین زمان آزاد بعدی منتقل می‌شوند و به مشتری اطلاع داده می‌شود:</p>
+     ${sheet.moves.map(m=>`<div class="bb-mvrow"><b>${esc(m.b.name)}</b> · ${esc(m.b.s.name)}<br>${fa(m.b.time)} ← ${m.date?esc(longDate(m.date))+" "+fa(m.time):"<span class='bb-warn'>زمان آزادی پیدا نشد</span>"}</div>`).join("")}
+     <label class="bb-f">پیام به مشتری ویژه (اختیاری)<input id="sh-note" value="${esc(sheet.note||"")}"></label>
+     <div class="bb-act"><button class="bb-b ok" id="sh-go" ${sheet.moves.every(m=>m.date)?"":"disabled"}>تأیید و جابه‌جایی</button><button class="bb-b" id="sh-x">انصراف</button></div>`;
+  }
+  return `<div class="bb-ov" id="sh-ov"><div class="bb-sheet" role="dialog" aria-modal="true">${body}</div></div>`;
+}
+
+function render(){
+  const y=scrollY;
+  const pendN=B.filter(b=>b.st==="pending" && b.date>=dstr(new Date())).length;
+  document.title=(pendN?"("+fa(pendN)+") ":"")+"پنل آرایشگر — آریو";
+  const today=dstr(new Date()), tc=B.filter(b=>b.date===today&&(CONF.includes(b.st)||b.st==="done"));
+  let main;
+  if(conn==="off") main=`<p class="bb-empty">برای ورود به پنل، وارد حساب Claude شوید.</p>`;
+  else if(conn==="err") main=`<p class="bb-empty">اتصال به پایگاه داده برقرار نشد. اینترنت و تنظیمات را بررسی کنید.</p><div class="bb-act" style="justify-content:center"><button class="bb-b" data-retry="1">تلاش دوباره</button></div>`;
+  else if(conn!=="ok"||owner===null) main=`<p class="bb-empty">در حال بارگذاری…</p>`;
+  else if(!owner) main=`<p class="bb-empty">این پنل فقط برای آرایشگر (صاحب برنامه) باز می‌شود.</p>`;
+  else main = V.tab==="req"?pReq():V.tab==="day"?pDay():pAvail();
+  app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><i class="pole" aria-hidden="true"></i>پنل آرایشگر</div>
+     <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+b.s.price,0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
+   <main class="bb-main">${main}</main>
+   <nav class="bb-nav"><div class="bb-in">
+     <button data-tab="req" aria-current="${V.tab==="req"}">درخواست‌ها${pendN?`<span class="bb-badge">${fa(pendN)}</span>`:""}</button>
+     <button data-tab="day" aria-current="${V.tab==="day"}">برنامهٔ روز</button>
+     <button data-tab="av" aria-current="${V.tab==="av"}">ساعات کاری</button></div></nav>
+   ${pSheet()}`;
+  scrollTo(0,y);
+}
+
+/* ---------- events ---------- */
+const find = id => B.find(b=>b.id===id);
+document.addEventListener("click",e=>{
+  if(e.target.id==="sh-ov"){ sheet=null; render(); return; }
+  const t=e.target.closest("button"); if(!t) return;
+  const d=t.dataset;
+  if(d.tab){ V.tab=d.tab; sheet=null; render(); scrollTo(0,0); }
+  else if(d.retry) location.reload();
+  else if(d.out) window.ARIO_LOGIN.signOut();
+  else if(d.day){ V.day=d.day; render(); }
+  else if(d.ap){ const b=find(d.ap); const hard=overlaps(b).filter(x=>CONF.includes(x.st));
+    if(!hard.length) approve(b);
+    else { const extra=new Set(b.keys), moves=[]; for(const x of hard.sort((p,q)=>p.time.localeCompare(q.time))){ const n=nextFree(x,extra); moves.push({b:x,...(n||{})}); if(n) slotKeys(n.date,n.time,x.s.min).forEach(k=>extra.add(k)); } sheet={kind:"bump",id:b.id,moves}; render(); } }
+  else if(d.mv){ sheet={kind:"move",id:d.mv}; render(); }
+  else if(d.rj){ sheet={kind:"reject",id:d.rj}; render(); }
+  else if(d.dn){ done(find(d.dn)); }
+  else if(d.sd){ sheet.date=d.sd; sheet.time=null; render(); }
+  else if(d.st){ sheet.time=d.st; render(); }
+  else if(d.bl){ toggleBlock(V.day,d.bl); }
+  else if(d.bday){ blockDay(V.day,d.bday==="1"); }
+  else if(t.id==="sh-x"){ sheet=null; render(); }
+  else if(t.id==="sh-go"){ const b=find(sheet.id), note=($("sh-note")?.value||"").trim();
+    if(sheet.kind==="move") moveTo(b,sheet.date,sheet.time,note);
+    else if(sheet.kind==="reject") reject(b,note);
+    else if(sheet.kind==="bump") approve(b,sheet.moves,note); }
+});
+document.addEventListener("input",e=>{ if(e.target.id==="sh-note"&&sheet) sheet.note=e.target.value; });
+addEventListener("keydown",e=>{ if(e.key==="Escape"&&sheet){ sheet=null; render(); } });
+addEventListener("claude:export",e=>e.detail.setRows("#app",B.filter(b=>b.st!=="cancelled").map(b=>({تاریخ:longDate(b.date),ساعت:fa(b.time),مشتری:b.name,تلفن:b.phone,خدمت:b.s.name,وضعیت:STATUS[b.st]||b.st,آدرس:b.address||"",توضیح:b.note||""}))));
+
+/* ---------- data ---------- */
+let rt=0; const later=()=>{ clearTimeout(rt); rt=setTimeout(()=>{ rebuild(); if(!(document.activeElement&&document.activeElement.id==="sh-note")) render(); },60); };
+async function connect(){
+  const timer=setTimeout(()=>{ if(conn==="connecting"){ toast("اتصال کند است…"); } },10000);
+  try{
+    const C=window.claude;
+    const d=C?.use?await C.use("db"):null;
+    clearTimeout(timer);
+    if(!d){ conn="off"; render(); return; }
+    db=d; conn="ok";
+    db.collection("bookings").onSnapshot(s=>{ owner=true; custs=s.docs.map(x=>({uid:x.id,...x.data()})); later(); },()=>{ if(window.ARIO_MODE) conn="err"; else owner=false; render(); }); // inside Claude, a refusal means "not the owner"
+    db.collection("decisions").onSnapshot(s=>{ decs=new Map(s.docs.map(x=>[x.id,x.data()])); later(); },()=>{});
+    db.collection("taken").onSnapshot(s=>{ const m=new Map(),bb=new Map(); for(const x of s.docs){ const v=x.data(); if(!v.slot) continue; (m.get(v.slot)||m.set(v.slot,[]).get(v.slot)).push(v); (bb.get(v.bid)||bb.set(v.bid,[]).get(v.bid)).push(v); } claims=m; byBid=bb; later(); },()=>{});
+    db.collection("blocks").onSnapshot(s=>{ blocks=new Set(s.docs.map(x=>x.data().slot||x.id)); later(); },()=>{});
+    render();
+  }catch(e){ clearTimeout(timer); conn="err"; render(); }
+}
+setInterval(()=>{ if(!sheet && conn==="ok") render(); },60000);
+
+const start = data => { if(data&&data.V) V={...V,...data.V}; if(!WEEK().includes(V.day)) V.day=dstr(new Date()); render(); connect(); };
+window.claude?.hot?.snapshot?.(()=>({V}));
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data??{});
+}};

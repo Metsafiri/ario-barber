@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>پنل آرایشگر آریو</title>
+<meta name="theme-color" content="#961224">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="پنل آریو">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="../icons/barber-192.png">
+<link rel="apple-touch-icon" href="../icons/barber-apple.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Lalezar&family=Vazirmatn:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../app.css">
+<style>
+body{padding-top:env(safe-area-inset-top)}
+.mode{background:#f0b545;color:#141414;font-size:13px;text-align:center;padding:4px 10px}
+.inst{position:fixed;inset-inline:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:30;background:#fff;color:#141414;border-radius:16px;padding:14px 16px;box-shadow:0 8px 30px rgb(0 0 0/.35);display:grid;gap:8px;font-size:15px;max-width:520px;margin:auto}
+.inst[hidden]{display:none}.inst .row{display:flex;gap:8px;flex-wrap:wrap}
+.inst button{min-height:44px;border-radius:22px;padding:0 18px;border:2px solid #ddd;background:#fff;font-weight:700}.inst .go{background:#d7263d;border-color:#d7263d;color:#fff}
+.pin{min-height:100svh;display:grid;place-items:center;background:#141414;color:#fff;padding:20px}
+.pin form{display:grid;gap:10px;width:min(320px,100%)}.pin .brand{justify-content:center;margin-bottom:10px}.pin .brand i{width:14px;height:36px;border-radius:7px}
+.pin input{text-align:center;font-size:22px;letter-spacing:6px;background:#222;border-color:#333;color:#fff}
+.pin[hidden]{display:none}
+.pin .login{font-size:16px;letter-spacing:0;text-align:left}
+</style>
+</head>
+<body>
+<div class="mode" id="mode" hidden>حالت آزمایشی: داده‌ها فقط روی همین گوشی ذخیره می‌شوند.</div>
+<div id="pin" class="pin" hidden><form id="pin-f"><div class="brand"><i class="pole" aria-hidden="true"></i>پنل آرایشگر</div>
+<div id="mail" hidden><label for="mail-i">ایمیل</label><input id="mail-i" type="email" autocomplete="username" dir="ltr"></div>
+<label for="pin-i">رمز ورود</label><input id="pin-i" type="password" inputmode="numeric" autocomplete="off"><p class="err" id="pin-e"></p><button class="btn" id="pin-b">ورود</button></form></div>
+<div id="app"></div>
+<div class="inst" id="inst" hidden role="dialog" aria-label="نصب برنامه">
+ <b>پنل آرایشگر آریو را روی گوشی نصب کنید</b>
+ <span id="inst-t"></span>
+ <div class="row"><button class="go" id="inst-go" hidden>نصب</button><button id="inst-x">بعداً</button></div>
+</div>
+<script>window.ARIO_APP="barber"</script>
+<script src="../store.js"></script>
+<script src="../config.js"></script>
+<script src="../customer.js"></script>
+<script src="../barber.js"></script>
+<script>
+{
+  if(window.ARIO_MODE==="test") document.getElementById("mode").hidden=false;
+  
+  const $=i=>document.getElementById(i), login=window.ARIO_LOGIN;
+  const go=()=>{$("pin").hidden=true;window.ArioBarber.boot()};
+  const say=t=>{$("pin-e").textContent=t};
+  const OFFLINE="اتصال برقرار نشد. اینترنت را بررسی کنید و دوباره تلاش کنید.";
+  if(login){ // shared mode: a real account, checked by the database
+    const p=$("pin-i"), m=$("mail-i"), b=$("pin-b");
+    $("mail").hidden=false; m.required=p.required=true; p.inputMode="text"; p.autocomplete="current-password"; p.className=m.className="login"; p.dir="ltr";
+    login.resume().then(ok=>{ if(ok) go(); else { $("pin").hidden=false; m.focus(); } },()=>{ $("pin").hidden=false; say(OFFLINE); });
+    $("pin-f").addEventListener("submit",async e=>{ e.preventDefault(); if(b.disabled) return; b.disabled=true; say("");
+      try{ if(await login.signIn(m.value.trim(),p.value)){ p.value=""; go(); } else say("ایمیل یا رمز اشتباه است، یا این حساب آرایشگر نیست."); }
+      catch(_){ say(OFFLINE); }
+      b.disabled=false; });
+  } else {
+    const PIN=window.ARIO_BACKEND.BARBER_PIN;
+    const ok=()=>{try{return localStorage.getItem("ario-pin")===PIN}catch(e){return false}};
+    if(ok()) go(); else { $("pin").hidden=false; $("pin-i").focus();
+      $("pin-f").addEventListener("submit",e=>{e.preventDefault();
+        if(window.ARIO.en($("pin-i").value)===PIN){try{localStorage.setItem("ario-pin",PIN)}catch(e){} go();}
+        else say("رمز اشتباه است.");}); }
+  }
+  // install prompt
+  const standalone=matchMedia("(display-mode: standalone)").matches||navigator.standalone;
+  let seen=false; try{seen=localStorage.getItem("ario-inst-barber")}catch(e){}
+  const box=document.getElementById("inst"), t=document.getElementById("inst-t"), goB=document.getElementById("inst-go");
+  const ios=/iphone|ipad|ipod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+  const hide=()=>{box.hidden=true;try{localStorage.setItem("ario-inst-barber","1")}catch(e){}};
+  document.getElementById("inst-x").onclick=hide;
+  if(!standalone&&!seen){
+    if(ios){ t.textContent="در Safari دکمهٔ اشتراک‌گذاری (مربع با فلش رو به بالا) را بزنید و «Add to Home Screen» را انتخاب کنید."; setTimeout(()=>box.hidden=false,1500); }
+    let ev=null;
+    addEventListener("beforeinstallprompt",e=>{e.preventDefault();ev=e;t.textContent="با یک لمس، برنامه روی صفحهٔ اصلی گوشی اضافه می‌شود.";goB.hidden=false;box.hidden=false;});
+    goB.onclick=async()=>{if(!ev)return;ev.prompt();await ev.userChoice.catch(()=>{});ev=null;hide();};
+    if(!ios) setTimeout(()=>{ if(box.hidden&&!ev){ t.textContent="در Chrome منوی ⋮ را بزنید و «Install app» یا «Add to Home screen» را انتخاب کنید."; box.hidden=false; } },4000);
+  }
+  if("serviceWorker" in navigator) navigator.serviceWorker.register("../sw.js").catch(()=>{});
+}
+</script>
+</body>
+</html>

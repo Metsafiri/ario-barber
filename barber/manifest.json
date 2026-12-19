@@ -1,0 +1,36 @@
+{
+ "id": "ario-barber",
+ "name": "پنل آرایشگر آریو",
+ "short_name": "پنل آریو",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "dir": "rtl",
+ "lang": "fa",
+ "background_color": "#961224",
+ "theme_color": "#961224",
+ "icons": [
+  {
+   "src": "../icons/barber-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "../icons/barber-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "../icons/barber-maskable-192.png",
+   "sizes": "192x192",
+   "type": "image/png",
+   "purpose": "maskable"
+  },
+  {
+   "src": "../icons/barber-maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
