@@ -9,6 +9,26 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="پنل آریو">
+<script>
+// If the host fails to send one of our files, reload a few times, then offer a button.
+// Kept inside the page, so this part cannot fail to load on its own.
+var ARIO_BOOT={bad:false,
+  ok:function(){
+    if(this.bad||!window.ARIO||!window.ARIO_BACKEND||!window.ArioCustomer||!window.ArioBarber){ this.recover(); return false; }
+    try{sessionStorage.removeItem("ario-tries")}catch(e){} return true; },
+  recover:function(){
+    var n=3; try{ n=+sessionStorage.getItem("ario-tries")||0; sessionStorage.setItem("ario-tries",n+1); }catch(e){ n=3; }
+    var wait=n<3;
+    document.body.innerHTML='<div dir="rtl" style="min-height:100vh;display:grid;place-content:center;justify-items:center;gap:16px;padding:20px;background:#141414;color:#fff;text-align:center;font:18px Vazirmatn,Tahoma,sans-serif"><div role="status">'+(wait?"در حال بارگذاری…":"برنامه کامل بارگذاری نشد. لطفاً دوباره تلاش کنید.")+'</div>'+(wait?"":'<button id="ario-again" style="min-height:50px;padding:0 28px;border:0;border-radius:25px;background:#d7263d;color:#fff;font:inherit;font-weight:700">تلاش دوباره</button>')+'</div>';
+    if(wait) setTimeout(function(){location.reload()},[700,1500,3000][n]);
+    else document.getElementById("ario-again").onclick=function(){ try{sessionStorage.removeItem("ario-tries")}catch(e){} location.reload(); }; }
+};
+addEventListener("error",function(e){
+  var t=e.target, u=t&&(t.src||t.href); if(!t||!t.tagName||!u||String(u).indexOf(location.origin+"/")!==0) return;
+  if(t.tagName==="SCRIPT"||(t.tagName==="LINK"&&t.rel==="stylesheet")) ARIO_BOOT.bad=true;
+  else if(t.tagName==="IMG"&&!t.dataset.again){ t.dataset.again=1; setTimeout(function(){t.src=u},1500); }
+},true);
+</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="../icons/barber-192.png">
 <link rel="apple-touch-icon" href="../icons/barber-apple.png">
@@ -45,7 +65,7 @@ body{padding-top:env(safe-area-inset-top)}
 <script src="../customer.js"></script>
 <script src="../barber.js"></script>
 <script>
-{
+if(ARIO_BOOT.ok()){
   if(window.ARIO_MODE==="test") document.getElementById("mode").hidden=false;
   
   const $=i=>document.getElementById(i), login=window.ARIO_LOGIN;
