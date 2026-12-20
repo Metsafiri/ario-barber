@@ -322,6 +322,166 @@ grant execute on function
   public.barber_done(uuid), public.barber_block(text[], boolean)
 to authenticated;
 
+-- ---------- notifications on the barber's phone ----------
+-- A new customer booking is put in push_queue, then the "notify" Edge Function
+-- (supabase/functions/notify/index.ts) is woken to send it. If sending fails, the booking itself is unaffected.
+
+do $$ begin
+  if to_regnamespace('net') is null then create extension pg_net with schema extensions; end if;
+end $$;
+
+-- One row. The function makes the keys itself the first time it runs.
+create table if not exists public.push_config (
+  one         boolean primary key default true check (one),
+  url         text not null,
+  api_key     text not null,
+  public_key  text,
+  private_key jsonb
+);
+-- The same project address and public key as in store.js.
+insert into public.push_config (url, api_key) values
+  ('https://obeoctekbpmudkuzrwvy.supabase.co/functions/v1/notify', 'sb_publishable_O2OLvJCpVLYoqYAJAJ3MhQ_wFxrzoAs')
+on conflict (one) do update set url = excluded.url, api_key = excluded.api_key;
+
+-- Phones that asked for notifications.
+create table if not exists public.push_subs (
+  endpoint   text primary key check (endpoint ~ '^https://' and char_length(endpoint) <= 2000),
+  user_id    uuid not null references public.barbers on delete cascade,
+  p256dh     text not null check (char_length(p256dh) <= 200),
+  auth       text not null check (char_length(auth) <= 100),
+  created_at timestamptz not null default now()
+);
+create index if not exists push_subs_user on public.push_subs (user_id);
+
+-- booking_id: tell every phone. endpoint only: a test for that phone.
+create table if not exists public.push_queue (
+  id         bigint generated always as identity primary key,
+  booking_id uuid references public.bookings on delete cascade,
+  endpoint   text references public.push_subs on delete cascade,
+  created_at timestamptz not null default now(),
+  taken_at   timestamptz,
+  check (num_nonnulls(booking_id, endpoint) = 1)
+);
+create index if not exists push_queue_booking on public.push_queue (booking_id);
+create index if not exists push_queue_endpoint on public.push_queue (endpoint);
+
+alter table public.push_config enable row level security;
+alter table public.push_subs   enable row level security;
+alter table public.push_queue  enable row level security;
+revoke all on public.push_config, public.push_subs, public.push_queue from public, anon, authenticated;
+
+-- Wake the function. The request carries no booking details, and leaves only after the booking is saved.
+create or replace function public.ario_push_wake() returns void
+language plpgsql security definer set search_path = '' as $$
+declare c public.push_config;
+begin
+  select * into c from public.push_config;
+  perform net.http_post(url := c.url, body := '{}'::jsonb,
+    headers := jsonb_build_object('Content-Type', 'application/json', 'apikey', c.api_key),
+    timeout_milliseconds := 20000);
+end $$;
+
+create or replace function public.ario_push_booking() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if exists (select 1 from public.push_subs) then
+    insert into public.push_queue (booking_id) values (new.id);
+    perform public.ario_push_wake();
+  end if;
+  return null;
+exception when others then
+  raise warning 'ario push: %', sqlerrm; -- never lose a booking over a notification
+  return null;
+end $$;
+drop trigger if exists ario_push_booking on public.bookings;
+create trigger ario_push_booking after insert on public.bookings
+  for each row when (not new.by_barber) execute function public.ario_push_booking();
+
+-- The public key phones need to subscribe. Null the first time: the function is making it, ask again.
+create or replace function public.barber_push_key() returns text
+language plpgsql security definer set search_path = '' as $$
+declare k text;
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  select public_key into k from public.push_config;
+  if k is null then perform public.ario_push_wake(); end if;
+  return k;
+end $$;
+
+create or replace function public.barber_push_on(p_endpoint text, p_p256dh text, p_auth text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  insert into public.push_subs (endpoint, user_id, p256dh, auth) values (p_endpoint, auth.uid(), p_p256dh, p_auth)
+  on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = now();
+  delete from public.push_subs where endpoint in (
+    select s.endpoint from public.push_subs s where s.user_id = auth.uid() order by s.created_at desc offset 10);
+end $$;
+
+create or replace function public.barber_push_off(p_endpoint text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  delete from public.push_subs where endpoint = p_endpoint and user_id = auth.uid();
+end $$;
+
+create or replace function public.barber_push_test(p_endpoint text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  insert into public.push_queue (endpoint)
+    select endpoint from public.push_subs where endpoint = p_endpoint and user_id = auth.uid();
+  if not found then raise exception 'changed'; end if;
+  perform public.ario_push_wake();
+end $$;
+
+-- The three below are for the function only.
+create or replace function public.ario_push_keys(p_public text, p_private jsonb) returns void
+language sql security definer set search_path = '' as $$
+  update public.push_config set public_key = p_public, private_key = p_private where public_key is null;
+$$;
+
+-- What to send now. Work that was taken but not finished is offered again after a minute, for up to a day.
+create or replace function public.ario_push_take() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_ids bigint[];
+begin
+  delete from public.push_queue where created_at < now() - interval '1 day';
+  with q as (
+    select id from public.push_queue where taken_at is null or taken_at < now() - interval '1 minute'
+    order by id limit 50 for update skip locked
+  ), t as (
+    update public.push_queue p set taken_at = now() from q where p.id = q.id returning p.id
+  ) select array_agg(id) into v_ids from t;
+  return jsonb_build_object(
+    'public', (select public_key from public.push_config),
+    'private', (select private_key from public.push_config),
+    'subs', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', endpoint, 'p256dh', p256dh, 'auth', auth)), '[]') from public.push_subs),
+    'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'endpoint', q.endpoint, 'booking',
+        case when b.id is not null then jsonb_build_object('id', b.id, 'name', b.name, 'service', b.service,
+          'date', b.date, 'time', to_char(b.time, 'HH24:MI')) end) order by q.id), '[]')
+      from public.push_queue q left join public.bookings b on b.id = q.booking_id
+      where q.id = any (v_ids) and (b.id is null or b.status = 'pending')));
+end $$;
+
+create or replace function public.ario_push_finish(p_ids bigint[], p_gone text[]) returns void
+language sql security definer set search_path = '' as $$
+  delete from public.push_queue where id = any (p_ids);
+  delete from public.push_subs where endpoint = any (p_gone);
+$$;
+
+revoke execute on function
+  public.ario_push_wake(), public.ario_push_booking(), public.barber_push_key(),
+  public.barber_push_on(text, text, text), public.barber_push_off(text), public.barber_push_test(text),
+  public.ario_push_keys(text, jsonb), public.ario_push_take(), public.ario_push_finish(bigint[], text[])
+from public, anon, authenticated;
+grant execute on function
+  public.barber_push_key(), public.barber_push_on(text, text, text), public.barber_push_off(text), public.barber_push_test(text)
+to authenticated;
+grant execute on function
+  public.ario_push_keys(text, jsonb), public.ario_push_take(), public.ario_push_finish(bigint[], text[])
+to service_role;
+
 -- ---------- live updates, and closing the old test table ----------
 
 do $$

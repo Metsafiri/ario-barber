@@ -13,6 +13,7 @@ let custs=[], decs=new Map(), claims=new Map(), byBid=new Map(), blocks=new Set(
 let B=[];          // all bookings, flattened
 let sheet=null;    // open dialog state
 let busy=false;
+let push="";       // notifications on this phone: see ARIO_PUSH in store.js
 
 const WEEK = () => { const out=[],d=new Date(); d.setHours(0,0,0,0); for(let i=0;i<7;i++){ const x=new Date(d); x.setDate(d.getDate()+i); out.push(dstr(x)); } return out; };
 const longDate = d => dayLabel(d)+"، "+jd(d,{day:"numeric",month:"long"});
@@ -113,6 +114,28 @@ const blockDay = (date,on) => run(async()=>{
     else if(blocks.has(k)) await db.doc("blocks/"+k).delete();
   }
 });
+
+/* ---------- notifications ---------- */
+const PUSH=window.ARIO_PUSH;
+const PUSH_ERR={
+  blocked:"اجازهٔ اعلان داده نشد.",
+  no_sender:"فرستندهٔ اعلان هنوز در Supabase نصب نشده است.",
+  no_service:"گوشی به سرویس اعلان وصل نشد. Google Play و اینترنت یا VPN را بررسی کنید و دوباره تلاش کنید."};
+const readPush = async () => { if(!PUSH) return; try{ push=await PUSH.state(); }catch(e){ push="off"; } later(); };
+async function doPush(act){
+  if(busy) return; busy=true; toast("کمی صبر کنید…");
+  try{ await PUSH[act](); toast({on:"اعلان‌ها روشن شد.",off:"اعلان‌ها خاموش شد.",test:"اعلان آزمایشی فرستاده شد؛ تا چند ثانیه دیگر می‌رسد."}[act]);
+    if(act==="on") await PUSH.test().catch(()=>{}); }
+  catch(e){ toast(e?.code==="PGRST202"?"پایگاه داده هنوز به‌روز نشده است؛ فایل supabase.sql را دوباره اجرا کنید.":PUSH_ERR[e?.message]||"انجام نشد. دوباره تلاش کنید.",true); }
+  finally{ busy=false; await readPush(); }
+}
+function pPush(){
+  if(push==="on") return `<div class="bb-push on"><span>اعلان نوبت جدید روشن است</span><button class="bb-b" data-push="test">آزمایش</button><button class="bb-b" data-push="off">خاموش</button></div>`;
+  if(push==="off") return `<div class="bb-push"><span><b>از نوبت جدید فوری باخبر شوید</b><br>حتی وقتی برنامه بسته است.</span><button class="bb-b ok" data-push="on">روشن کردن اعلان</button></div>`;
+  if(push==="blocked") return `<div class="bb-push"><span><b>اعلان‌ها بسته است</b><br>در تنظیمات گوشی، اعلان‌های این برنامه (یا مرورگر) را مجاز کنید و دوباره وارد شوید.</span></div>`;
+  if(push==="ios") return `<div class="bb-push"><span><b>برای دریافت اعلان</b><br>ابتدا در Safari از دکمهٔ اشتراک‌گذاری، «Add to Home Screen» را بزنید و برنامه را از صفحهٔ اصلی باز کنید.</span></div>`;
+  return "";
+}
 
 /* ---------- ui pieces ---------- */
 function toast(t,err){ let e=$("bb-toast"); if(!e){ e=document.createElement("div"); e.id="bb-toast"; e.setAttribute("role","status"); document.body.append(e); } e.textContent=t; e.className=err?"on err":"on"; clearTimeout(e._t); e._t=setTimeout(()=>e.className="",err?4500:2200); }
@@ -241,7 +264,7 @@ function render(){
   else if(conn==="err") main=`<p class="bb-empty">اتصال به پایگاه داده برقرار نشد. اینترنت و تنظیمات را بررسی کنید.</p><div class="bb-act" style="justify-content:center"><button class="bb-b" data-retry="1">تلاش دوباره</button></div>`;
   else if(conn!=="ok"||owner===null) main=`<p class="bb-empty">در حال بارگذاری…</p>`;
   else if(!owner) main=`<p class="bb-empty">این پنل فقط برای آرایشگر (صاحب برنامه) باز می‌شود.</p>`;
-  else main = (V.tab==="av"?"":`<button class="bb-b ok bb-add" data-add="1">+ ثبت نوبت تلفنی</button>`)+(V.tab==="req"?pReq():V.tab==="day"?pDay():pAvail());
+  else main = (V.tab==="av"?"":`<button class="bb-b ok bb-add" data-add="1">+ ثبت نوبت تلفنی</button>`)+(V.tab==="req"?pPush()+pReq():V.tab==="day"?pDay():pAvail());
   app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><img src="../icons/logo-face.svg" alt="">پنل آرایشگر</div>
      <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+b.s.price,0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
    <main class="bb-main">${main}</main>
@@ -261,6 +284,7 @@ document.addEventListener("click",e=>{
   const d=t.dataset;
   if(d.tab){ V.tab=d.tab; sheet=null; render(); scrollTo(0,0); }
   else if(d.retry) location.reload();
+  else if(d.push) doPush(d.push);
   else if(d.out) window.ARIO_LOGIN.signOut();
   else if(d.add){ sheet={kind:"add",svc:"",date:V.tab==="day"?V.day:dstr(new Date()),time:null,name:"",phone:"",address:"",note:""}; render(); }
   else if(d.day){ V.day=d.day; render(); }
@@ -305,6 +329,9 @@ async function connect(){
     render();
   }catch(e){ clearTimeout(timer); conn="err"; render(); }
 }
+readPush();
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden && !busy) readPush(); });
+navigator.serviceWorker?.addEventListener("message",e=>{ if(e.data==="ario-requests" && !sheet){ V.tab="req"; render(); scrollTo(0,0); } });
 setInterval(()=>{ if(!sheet && conn==="ok") render(); },60000);
 
 const start = data => { if(data&&data.V) V={...V,...data.V}; if(!WEEK().includes(V.day)) V.day=dstr(new Date()); render(); connect(); };

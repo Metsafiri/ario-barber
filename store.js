@@ -102,7 +102,39 @@ window.ARIO_BACKEND = {
         resume: async () => { await client; const { session } = must(await sb.auth.getSession()); return session ? check() : false; },
         signIn: async (email, password) => { await client; const { error } = await sb.auth.signInWithPassword({ email, password });
           if (error) { if (error.status === 400) return false; throw error; } return check(); },
-        signOut: async () => { await sb.auth.signOut({scope:"local"}); location.reload(); }
+        signOut: async () => { await Promise.race([window.ARIO_PUSH.off(), new Promise(r=>setTimeout(r,4000))]).catch(()=>{}); await sb.auth.signOut({scope:"local"}); location.reload(); }
+      };
+      // Notifications for new bookings, also while the app is closed (see sw.js and supabase/functions/notify).
+      const able = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+      const fail = m => { throw new Error(m); };
+      const late = (p, ms, m) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(m)), ms))]);
+      const reg = () => late(navigator.serviceWorker.ready, 15000, "no_worker");
+      const current = async () => (await reg()).pushManager.getSubscription();
+      const tell = async sub => { const j = sub.toJSON(); must(await sb.rpc("barber_push_on", { p_endpoint:j.endpoint, p_p256dh:j.keys.p256dh, p_auth:j.keys.auth })); };
+      const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+      const key = async () => { for (let i=0; i<8; i++) { const k = must(await sb.rpc("barber_push_key")); if (k) return k; await new Promise(r=>setTimeout(r,1500)); } return fail("no_sender"); };
+      window.ARIO_PUSH = {
+        // "none" (this browser cannot), "ios" (add to the home screen first), "blocked", "off" or "on"
+        state: async () => {
+          if (!able) return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1) ? "ios" : "none";
+          if (Notification.permission === "denied") return "blocked";
+          const sub = Notification.permission === "granted" && await current();
+          if (!sub) return "off";
+          await tell(sub); // the database may have lost this phone
+          return "on";
+        },
+        on: async () => {
+          if (await Notification.requestPermission() !== "granted") fail("blocked"); // first, while the tap still counts
+          const k = await key(), pm = (await reg()).pushManager;
+          let sub = await pm.getSubscription();
+          if (sub && b64(sub.options.applicationServerKey||[]) !== k) { await sub.unsubscribe(); sub = null; }
+          if (!sub) sub = await late(pm.subscribe({ userVisibleOnly:true, applicationServerKey:k }), 30000, "no_service").catch(() => fail("no_service"));
+          await tell(sub);
+        },
+        off: async () => { if (!able) return; const sub = await current(); if (!sub) return;
+          const { error } = await sb.rpc("barber_push_off", { p_endpoint:sub.endpoint }).then(r=>r, error=>({ error }));
+          if (!await sub.unsubscribe() && error) throw error; },
+        test: async () => { const sub = await current(); if (!sub) fail("changed"); must(await sb.rpc("barber_push_test", { p_endpoint:sub.endpoint })); }
       };
     } else {
       ready = (async () => {

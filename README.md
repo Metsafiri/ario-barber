@@ -36,6 +36,18 @@ In the barber panel, tap **+ ثبت نوبت تلفنی**, then choose the servi
 
 If you set up Supabase before this was added, run `supabase.sql` again. It keeps existing bookings.
 
+### Notifications for new bookings
+The barber's phone can show a notification for each new customer booking, even when the app is closed.
+
+1. Run `supabase.sql` (again, if you set up before this was added). For another Supabase project, first change the address and public key in its `push_config` lines.
+2. **Edge Functions → Deploy a new function → Via Editor**. Name it `notify`, replace the sample with everything from `supabase/functions/notify/index.ts`, then **Deploy function**. There are no keys to enter.
+3. In the barber app, tap **روشن کردن اعلان** and allow notifications. A test notification follows. Do this on every phone that should be notified.
+
+- **iPhone:** needs iOS 16.4 or newer, and the app must be opened from the Home Screen.
+- **Android:** notifications go through Google Play services, so the phone must be able to reach Google.
+- Bookings the barber adds do not notify. Signing out turns notifications off on that phone.
+- The message is encrypted for that phone. It holds the customer's name, service and time, which may show on the lock screen.
+
 ### What is protected
 - A customer can read only their own bookings. Other people's bookings show only as taken times, without names.
 - Only accounts in the `barbers` table can open the panel, approve, move, reject or close times.
@@ -51,4 +63,4 @@ If you set up Supabase before this was added, run `supabase.sql` again. It keeps
 Edit `config.js` (`SERVICES`, `HOURS`, `DRINKS`). In shared mode, if you add a service or change its duration or `vip`, make the same change in the list at the top of `supabase.sql` and run it again. Otherwise the database refuses bookings for that service.
 
 ## Files
-`index.html` customer app · `barber/index.html` barber app · `customer.js`, `barber.js` app logic · `config.js` settings · `store.js` storage and sign-in · `supabase.sql` database and its rules · `sw.js` offline support · `app.css` styles · `icons/`
+`index.html` customer app · `barber/index.html` barber app · `customer.js`, `barber.js` app logic · `config.js` settings · `store.js` storage and sign-in · `supabase.sql` database and its rules · `supabase/functions/notify/` sends notifications · `sw.js` offline support · `app.css` styles · `icons/`
