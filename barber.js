@@ -150,6 +150,116 @@ async function copyClub(){
   catch(e){ sheet={kind:"copy",text:nums.join("\n")}; render(); }
 }
 
+/* ---------- many customers at once: the phone's contacts, a contacts file (vCard or CSV), or pasted lines ---------- */
+const PICKER = "contacts" in navigator && "ContactsManager" in window;
+const cleanPhone = x => normPhone(en(String(x||"")).replace(/[^\d+]/g,""));
+const okPhone = p => /^\+?\d{10,14}$/.test(p);
+const bestPhone = list => { const ps=list.map(cleanPhone).filter(okPhone); return ps.find(p=>/^09\d{9}$/.test(p))||ps[0]||""; };
+function vcards(txt){
+  // unfold continued lines; quoted-printable lines end with "=" and continue on the next one
+  const lines=[], out=[];
+  for(const l of txt.replace(/\r\n?/g,"\n").replace(/\n[ \t]/g,"").split("\n")){
+    const prev=lines[lines.length-1];
+    if(prev!==undefined && /^[^:]*QUOTED-PRINTABLE[^:]*:/i.test(prev) && prev.endsWith("=")) lines[lines.length-1]=prev.slice(0,-1)+l;
+    else lines.push(l);
+  }
+  const qp=s=>{ try{ const b=[]; for(let i=0;i<s.length;i++){ if(s[i]==="="&&/^[0-9A-F]{2}$/i.test(s.substr(i+1,2))){ b.push(parseInt(s.substr(i+1,2),16)); i+=2; } else b.push(...new TextEncoder().encode(s[i])); } return new TextDecoder().decode(new Uint8Array(b)); }catch(e){ return s; } };
+  let c=null;
+  for(const l of lines){
+    const i=l.indexOf(":"); if(i<0) continue;
+    const head=l.slice(0,i).toUpperCase(), key=head.split(";")[0].replace(/^ITEM\d+\./,"");
+    let val=l.slice(i+1); if(/ENCODING=QUOTED-PRINTABLE/.test(head)) val=qp(val);
+    val=val.replace(/\\([,;\\])/g,"$1").replace(/\\n/gi," ");
+    if(key==="BEGIN") c={name:"",n:"",tels:[]};
+    else if(!c) continue;
+    else if(key==="FN") c.name=val.trim();
+    else if(key==="N") c.n=val.split(";").slice(0,3).reverse().filter(Boolean).join(" ");
+    else if(key==="TEL") c.tels.push(val);
+    else if(key==="END"){ out.push({name:c.name||c.n.trim(),phone:bestPhone(c.tels)}); c=null; }
+  }
+  return out;
+}
+function csvRows(txt){
+  const rows=[]; let row=[], f="", q=false;
+  for(let i=0;i<txt.length;i++){ const ch=txt[i];
+    if(q){ if(ch==='"'){ if(txt[i+1]==='"'){ f+='"'; i++; } else q=false; } else f+=ch; }
+    else if(ch==='"') q=true;
+    else if(ch===","||ch==="\t"||ch===";"||ch==="،"){ row.push(f); f=""; }
+    else if(ch==="\n"||ch==="\r"){ if(ch==="\r"&&txt[i+1]==="\n") i++; row.push(f); rows.push(row); row=[]; f=""; }
+    else f+=ch; }
+  row.push(f); rows.push(row);
+  return rows.map(r=>r.map(x=>x.trim())).filter(r=>r.some(Boolean));
+}
+function table(txt){
+  const rows=csvRows(txt); if(!rows.length) return [];
+  const h=rows[0], low=h.map(x=>x.toLowerCase());
+  let names=[], phones=[];
+  if(h.length>1 && !h.some(x=>okPhone(cleanPhone(x))) && low.some(x=>/name|phone|mobile|tel|cell|نام|شماره|تلفن|موبایل|همراه/.test(x))){ // a header row: find the name and number columns
+    rows.shift();
+    const has=re=>low.map((x,i)=>re.test(x)?i:-1).filter(i=>i>=0);
+    names=has(/^(display ?name|full ?name|name|نام|نام و نام خانوادگی|نام کامل|مشتری)$/);
+    if(!names.length) names=[...has(/first|given|^نام کوچک$/),...has(/middle/),...has(/last|family|surname|نام خانوادگی/)];
+    phones=has(/phone|mobile|tel|cell|شماره|تلفن|موبایل|همراه/).filter(i=>!/type|label|نوع/.test(low[i]));
+  }
+  return rows.map(r=>{
+    if(names.length||phones.length) return {name:names.map(i=>r[i]||"").filter(Boolean).join(" "),phone:bestPhone(phones.flatMap(i=>(r[i]||"").split(":::")))};
+    const ph=r.filter(x=>okPhone(cleanPhone(x))); // no header: the field that looks like a number, the rest is the name
+    return {name:r.filter(x=>!ph.includes(x)&&!/^\+?[\d\s()-]+$/.test(en(x))).join(" "),phone:bestPhone(ph)};
+  });
+}
+function readContacts(list){
+  const known=new Map(people.filter(c=>c.phone).map(c=>[c.phone,c])), seen=new Set(sheet.rows.map(r=>r.phone).filter(Boolean)), add=[];
+  for(const x of list){
+    const name=String(x.name||"").replace(/\s+/g," ").trim().slice(0,80), phone=x.phone||"";
+    if(phone && seen.has(phone)) continue;
+    if(phone) seen.add(phone);
+    const old=phone&&known.get(phone), st=(!okPhone(phone)||name.length<2)?"bad":old?"old":"new";
+    add.push({name,phone,st,on:st==="new",was:old?.name||""});
+  }
+  sheet.rows.push(...add); sheet.text="";
+  const n=add.filter(r=>r.st==="new").length;
+  toast(add.length?fa(add.length)+" مخاطب خوانده شد؛ "+fa(n)+" نفر تازه.":"مخاطب تازه‌ای پیدا نشد.", !add.length);
+  render();
+}
+async function pickContacts(){
+  try{
+    const got=await navigator.contacts.select(["name","tel"],{multiple:true});
+    if(got.length) readContacts(got.map(c=>({name:(c.name||[]).find(Boolean)||"",phone:bestPhone(c.tel||[])})));
+  }catch(e){ toast("دسترسی به مخاطبین گوشی ممکن نشد؛ از فایل مخاطبین استفاده کنید.", true); }
+}
+async function readFile(file){
+  if(!file) return;
+  if(file.size>5e6){ toast("فایل خیلی بزرگ است.", true); return; }
+  let txt=await file.text(); txt=txt.replace(/^\uFEFF/,"");
+  readContacts(/BEGIN:VCARD/i.test(txt)?vcards(txt):table(txt));
+}
+const importCust = () => run(async()=>{
+  const rows=sheet.rows.filter(r=>r.on&&r.st!=="bad"), club=sheet.club;
+  let res;
+  if(API) res=await API.importCustomers(rows.map(r=>({name:r.name,phone:r.phone})),club);
+  else { // test mode: the same as the database does
+    res={added:0,existing:0,bad:0,joined:0};
+    for(const r of rows){
+      const c=people.find(x=>x.phone===r.phone);
+      if(!c){ await db.doc("customers/c"+Date.now().toString(36)+Math.random().toString(36).slice(2,6)).set({name:r.name,phone:r.phone,club,since:club?Date.now():null,created:Date.now()}); res.added++; }
+      else { res.existing++; if(club&&!c.club){ await db.doc("customers/"+c.id).set({...c,id:undefined,club:true,since:Date.now()}); res.joined++; } }
+    }
+  }
+  V.q="";
+  return {msg:[fa(res.added)+" مشتری اضافه شد",res.existing?fa(res.existing)+" نفر از قبل بودند":"",res.joined?fa(res.joined)+" نفر به باشگاه پیوستند":"",res.bad?fa(res.bad)+" ردیف خوانده نشد":""].filter(Boolean).join("، ")};
+});
+// the list as a file, for Excel or another CRM
+async function exportCust(){
+  const q=s=>'"'+String(s??"").replace(/"/g,'""')+'"';
+  const day=d=>d?new Date(d).toISOString().slice(0,10):"";
+  const lines=[["name","phone","club","club_since","visits","last_visit","has_app","added"].join(",")];
+  for(const c of [...people].sort(byName)){ const st=stats(c); lines.push([q(c.name),q(c.phone||""),c.club?"yes":"no",day(c.since),st.visits,st.last||"",c.uid?"yes":"no",day(c.created)].join(",")); }
+  const file=new File(["\uFEFF"+lines.join("\r\n")],"ario-customers-"+dstr(new Date())+".csv",{type:"text/csv"});
+  if(matchMedia("(pointer:coarse)").matches && navigator.canShare?.({files:[file]})){ try{ await navigator.share({files:[file],title:"مشتریان آریو"}); return; }catch(e){ if(e?.name==="AbortError") return; } }
+  const a=document.createElement("a"); a.href=URL.createObjectURL(file); a.download=file.name; document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  toast(fa(people.length)+" مشتری در فایل ذخیره شد.");
+}
+
 const toggleBlock = (date,slot) => run(async()=>{ if(API) return API.block([slot],!blocks.has(slot)); blocks.has(slot) ? await db.doc("blocks/"+slot).delete() : await db.doc("blocks/"+slot).set({slot,date}); });
 const blockDay = (date,on) => run(async()=>{
   const h=HOURS[parseD(date).getDay()]; if(!h) return;
@@ -260,7 +370,7 @@ function pCust(){
   if(!peopleOk) return `<p class="bb-empty">برای فهرست مشتریان و باشگاه، فایل supabase.sql را یک بار دیگر در Supabase اجرا کنید.</p>`;
   const n=people.filter(c=>c.club).length;
   return `<div class="bb-kpis"><div><b>${fa(people.length)}</b><small>مشتری</small></div><div><b>${fa(n)}</b><small>عضو باشگاه</small></div><div><b>${fa(people.filter(c=>c.uid).length)}</b><small>با برنامه</small></div></div>
-   <div class="bb-act" style="margin-bottom:10px"><button class="bb-b ok" data-cnew="1">+ مشتری جدید</button>${n?`<button class="bb-b" data-copy="1">کپی شماره‌های اعضای باشگاه</button>`:""}</div>
+   <div class="bb-act" style="margin-bottom:10px"><button class="bb-b ok" data-cnew="1">+ مشتری جدید</button><button class="bb-b ok" data-imp="1">+ افزودن گروهی / از مخاطبین</button>${n?`<button class="bb-b" data-copy="1">کپی شماره‌های اعضای باشگاه</button>`:""}${people.length?`<button class="bb-b" data-export="1">خروجی فایل (CSV)</button>`:""}</div>
    <input id="cu-q" class="bb-q" type="search" placeholder="جستجوی نام یا شماره" autocomplete="off" value="${esc(V.q||"")}">
    <div id="cu-list">${cuList()}</div>`;
 }
@@ -297,6 +407,22 @@ function pCustSheet(){
    <div class="bb-act"><button class="bb-b ok" id="sh-go">ذخیره</button><button class="bb-b" id="sh-x">انصراف</button>${c?`<button class="bb-b no" data-cdel="${esc(c.id)}">حذف از فهرست</button>`:""}</div>`;
 }
 
+function pImp(){
+  const f=sheet, rows=f.rows, on=rows.filter(r=>r.on&&r.st!=="bad"), cnt=st=>rows.filter(r=>r.st===st).length;
+  const tag={new:"",old:`<span class="bb-st">در فهرست هست</span>`,bad:`<span class="bb-warn">بدون نام یا شمارهٔ معتبر</span>`};
+  return `<h3>افزودن گروهی مشتریان</h3>
+   <p class="bb-meta">از مخاطبین گوشی انتخاب کنید، فایل مخاطبین (vCard یا CSV) را باز کنید، یا فهرست را بچسبانید. شماره‌هایی که در فهرست هستند دوباره اضافه نمی‌شوند.</p>
+   <div class="bb-act">${PICKER?`<button class="bb-b ok" data-pickc="1">انتخاب از مخاطبین گوشی</button>`:""}<label class="bb-b bb-file">باز کردن فایل مخاطبین<input type="file" id="imp-file" accept=".vcf,.csv,.txt,text/vcard,text/x-vcard,text/csv,text/plain"></label></div>
+   ${PICKER?"":`<p class="bb-meta">برای فایل مخاطبین: در برنامهٔ مخاطبین گوشی «مدیریت مخاطبین ← وارد/صادر کردن ← صادر کردن به فایل VCF» را بزنید.</p>`}
+   <label class="bb-f">یا بچسبانید: هر خط یک نفر، نام و شماره<textarea id="imp-text" rows="4" placeholder="علی رضایی، ۰۹۱۲۱۲۳۴۵۶۷">${esc(f.text)}</textarea></label>
+   <div class="bb-act"><button class="bb-b" data-imptext="1" ${f.text.trim()?"":"disabled"}>خواندن متن</button></div>
+   ${rows.length?`<h3 class="bb-sec">${fa(cnt("new"))} نفر تازه${cnt("old")?"، "+fa(cnt("old"))+" در فهرست":""}${cnt("bad")?"، "+fa(cnt("bad"))+" نامعتبر":""}</h3>
+   <div class="bb-act"><button class="bb-b" data-iall="1">انتخاب همهٔ تازه‌ها</button><button class="bb-b" data-iall="0">هیچ‌کدام</button><button class="bb-b" data-iclear="1">پاک کردن فهرست</button></div>
+   <div class="bb-imp">${rows.map((r,i)=>`<label class="bb-ir${r.st==="bad"?" bad":""}"><input type="checkbox" data-ix="${i}" ${r.on?"checked":""} ${r.st==="bad"?"disabled":""}><span><b>${esc(r.name||"بی‌نام")}</b> ${tag[r.st]}${r.was&&r.was!==r.name?` <small>(${esc(r.was)})</small>`:""}<br><small dir="ltr">${esc(fa(r.phone||"—"))}</small></span></label>`).join("")}</div>
+   <label class="bb-chk"><input type="checkbox" id="imp-club" ${f.club?"checked":""}> همه را عضو باشگاه کن (انتخاب‌شده‌هایی که در فهرست هستند هم عضو می‌شوند)</label>`:""}
+   <div class="bb-act"><button class="bb-b ok" id="sh-go" ${on.length?"":"disabled"}>افزودن ${fa(on.length)} نفر</button><button class="bb-b" id="sh-x">بستن</button></div>`;
+}
+
 // customers added by the barber do not have the app, so it cannot tell them about a change
 const CALL='<p class="bb-call">این نوبت را خودتان ثبت کرده‌اید؛ برای خبر دادن تغییر، با مشتری تماس بگیرید.</p>';
 function pAdd(){
@@ -320,6 +446,7 @@ function pSheet(){
   if(!sheet) return "";
   if(sheet.kind==="add") return wrapSheet(pAdd());
   if(sheet.kind==="cust") return wrapSheet(pCustSheet());
+  if(sheet.kind==="imp") return wrapSheet(pImp());
   if(sheet.kind==="copy") return wrapSheet(`<h3>شماره‌های اعضای باشگاه</h3><p class="bb-meta">همه را انتخاب و کپی کنید، سپس در پیامک یا پیام‌رسان بچسبانید.</p><textarea class="bb-copy" readonly rows="8">${esc(sheet.text)}</textarea><div class="bb-act"><button class="bb-b" id="sh-x">بستن</button></div>`);
   const b=B.find(x=>x.id===sheet.id); if(!b) return "";
   let body="";
@@ -371,7 +498,7 @@ function render(){
 /* ---------- events ---------- */
 const find = id => B.find(b=>b.id===id);
 document.addEventListener("click",e=>{
-  if(e.target.id==="sh-ov"){ if(["add","cust"].includes(sheet?.kind)) return; sheet=null; render(); return; }
+  if(e.target.id==="sh-ov"){ if(["add","cust","imp"].includes(sheet?.kind)) return; sheet=null; render(); return; }
   const t=e.target.closest("button"); if(!t) return;
   const d=t.dataset;
   if(d.tab){ V.tab=d.tab; sheet=null; render(); scrollTo(0,0); }
@@ -385,6 +512,12 @@ document.addEventListener("click",e=>{
   else if(d.club){ const c=person(d.club); if(c) setClub(c,!c.club); }
   else if(d.cdel){ if(t.classList.contains("arm")){ const c=person(d.cdel); if(c) dropCust(c); } else { t.classList.add("arm"); t.textContent="برای حذف دوباره بزنید"; } }
   else if(d.copy) copyClub();
+  else if(d.export) exportCust();
+  else if(d.imp){ sheet={kind:"imp",rows:[],text:"",club:false}; render(); }
+  else if(d.pickc) pickContacts();
+  else if(d.imptext) readContacts(table(sheet.text));
+  else if(d.iall){ sheet.rows.forEach(r=>r.on=d.iall==="1"&&r.st==="new"); render(); }
+  else if(d.iclear){ sheet.rows=[]; render(); }
   else if(d.day){ V.day=d.day; render(); }
   else if(d.ap){ const b=find(d.ap); const hard=overlaps(b).filter(x=>CONF.includes(x.st));
     if(!hard.length) approve(b);
@@ -399,6 +532,7 @@ document.addEventListener("click",e=>{
   else if(t.id==="sh-x"){ sheet=null; render(); }
   else if(t.id==="sh-go"&&sheet.kind==="add") addBooking();
   else if(t.id==="sh-go"&&sheet.kind==="cust") saveCust();
+  else if(t.id==="sh-go"&&sheet.kind==="imp") importCust();
   else if(t.id==="sh-go"){ const b=find(sheet.id), note=($("sh-note")?.value||"").trim();
     if(sheet.kind==="move") moveTo(b,sheet.date,sheet.time,note);
     else if(sheet.kind==="reject") reject(b,note);
@@ -408,8 +542,12 @@ document.addEventListener("input",e=>{ if(e.target.id==="sh-note"&&sheet) sheet.
   const k={"ad-name":"name","ad-phone":"phone","ad-address":"address","ad-note":"note"}[e.target.id];
   if(k&&sheet?.kind==="add"){ sheet[k]=e.target.value; $("ad-err").textContent=""; $("sh-go").disabled=!addReady(sheet); const pk=$("ad-pick"); if(pk&&["name","phone"].includes(k)) pk.innerHTML=pickList(sheet); }
   const ck={"cu-name":"name","cu-phone":"phone"}[e.target.id]; if(ck&&sheet?.kind==="cust"){ sheet[ck]=e.target.value; $("cu-err").textContent=""; }
-  if(e.target.id==="cu-q"){ V.q=e.target.value; $("cu-list").innerHTML=cuList(); } });
-document.addEventListener("change",e=>{ if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } if(e.target.id==="cu-club"&&sheet) sheet.club=e.target.checked; });
+  if(e.target.id==="cu-q"){ V.q=e.target.value; $("cu-list").innerHTML=cuList(); }
+  if(e.target.id==="imp-text"&&sheet?.kind==="imp"){ sheet.text=e.target.value; document.querySelector("[data-imptext]").disabled=!sheet.text.trim(); } });
+document.addEventListener("change",e=>{ if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } if(e.target.id==="cu-club"&&sheet) sheet.club=e.target.checked;
+  if(e.target.id==="imp-club"&&sheet) sheet.club=e.target.checked;
+  if(e.target.id==="imp-file"){ readFile(e.target.files[0]).catch(()=>toast("فایل خوانده نشد.",true)); }
+  if(e.target.dataset?.ix&&sheet?.kind==="imp"){ const r=sheet.rows[+e.target.dataset.ix]; if(r) r.on=e.target.checked; const go=$("sh-go"), n=sheet.rows.filter(x=>x.on&&x.st!=="bad").length; go.disabled=!n; go.textContent="افزودن "+fa(n)+" نفر"; } });
 addEventListener("keydown",e=>{ if(e.key==="Escape"&&sheet){ sheet=null; render(); } });
 addEventListener("claude:export",e=>e.detail.setRows("#app",B.filter(b=>b.st!=="cancelled").map(b=>({تاریخ:longDate(b.date),ساعت:fa(b.time),مشتری:b.name,تلفن:b.phone,خدمت:b.s.name,وضعیت:STATUS[b.st]||b.st,آدرس:b.address||"",توضیح:b.note||""}))));
 

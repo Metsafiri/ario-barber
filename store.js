@@ -81,9 +81,10 @@ window.ARIO_BACKEND = {
     let timer = 0;
     const soon = () => { clearTimeout(timer); timer = setTimeout(() => pull().catch(()=>{}), 200); };
     const call = async (fn, args) => {
-      const { error } = await sb.rpc(fn, args);
+      const { data, error } = await sb.rpc(fn, args);
       await pull().catch(()=>{}); // also after a refusal: it usually means the screen was out of date
       if (error) throw error;
+      return data;
     };
 
     const open = async () => {
@@ -168,6 +169,7 @@ window.ARIO_BACKEND = {
       saveCustomer: (id, name, phone, club) => call("barber_save_customer", { p_id:id||null, p_name:name, p_phone:phone, p_club:club }),
       club: (id, on) => call("barber_club", { p_id:id, p_on:on }),
       dropCustomer: id => call("barber_delete_customer", { p_id:id }),
+      importCustomers: (rows, club) => call("barber_import_customers", { p_rows:rows, p_club:!!club }),
       approve: (id, note, moves, moveNote) => call("barber_approve", { p_id:id, p_note:note, p_moves:moves, p_move_note:moveNote }),
       move: (id, date, time, note) => call("barber_move", { p_id:id, p_date:date, p_time:time, p_note:note }),
       reject: (id, note) => call("barber_reject", { p_id:id, p_note:note }),

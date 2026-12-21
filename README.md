@@ -66,6 +66,11 @@ edit or remove a customer, put them in the club, book for them, and copy the mem
 When adding a booking by hand, typing a name or number suggests customers already on the list. Members see a gold
 "club member" badge in their app. A number belongs to one customer: if the barber added someone and they later sign up
 in the app with the same number, they become the same customer, club membership included.
+**Adding many at once:** "+ افزودن گروهی / از مخاطبین" in the Customers tab. On Android (Chrome or the installed app) the barber
+picks people straight from the phone's contacts. Anywhere, they can open a contacts file (vCard `.vcf` exported from the phone's
+Contacts app, or a CSV such as a Google Contacts export) or paste lines of "name, number". The list is shown first: numbers
+already on the list are marked, unreadable rows are skipped, and the barber can tick who to add and put them all in the club.
+**Export:** "خروجی فایل (CSV)" saves the whole list (name, number, club, visits, last visit) for Excel or another CRM.
 In shared mode this needs the latest `supabase.sql` (run it again; it keeps all data).
 
 ## Change services, prices or hours

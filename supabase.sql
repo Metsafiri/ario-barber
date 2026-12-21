@@ -285,6 +285,34 @@ begin
   delete from public.customers where id = p_id;
 end $$;
 
+-- Adds many customers at once, from the phone's contacts or a file: p_rows is [{"name":..,"phone":..}, ...].
+-- A number already in the list is left as it is (with p_club it joins the club). Unreadable rows are skipped.
+create or replace function public.barber_import_customers(p_rows jsonb, p_club boolean default false) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare r jsonb; v_name text; v_phone text; n_add int := 0; n_old int := 0; n_bad int := 0; n_club int := 0;
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows) > 5000 then raise exception 'bad_input'; end if;
+  perform public.ario_lock();
+  for r in select * from jsonb_array_elements(p_rows) loop
+    v_name := left(trim(regexp_replace(coalesce(r->>'name', ''), '\s+', ' ', 'g')), 80);
+    v_phone := public.ario_phone(regexp_replace(translate(coalesce(r->>'phone', ''), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'), '[\s().-]', '', 'g'));
+    if char_length(v_name) < 2 or v_phone is null or v_phone !~ '^\+?[0-9]{10,14}$' then n_bad := n_bad + 1; continue; end if;
+    insert into public.customers (name, phone, club, club_since)
+      values (v_name, v_phone, coalesce(p_club, false), case when p_club then now() end)
+      on conflict (phone) do nothing;
+    if found then n_add := n_add + 1;
+    else
+      n_old := n_old + 1;
+      if p_club then
+        update public.customers set club = true, club_since = now() where phone = v_phone and not club;
+        if found then n_club := n_club + 1; end if;
+      end if;
+    end if;
+  end loop;
+  return jsonb_build_object('added', n_add, 'existing', n_old, 'bad', n_bad, 'joined', n_club);
+end $$;
+
 -- Visits so far (done, or confirmed and in the past) and the last one, per customer.
 create or replace function public.barber_customer_stats()
 returns table (customer_id uuid, visits int, last_visit date)
@@ -468,7 +496,7 @@ revoke execute on function
   public.barber_done(uuid), public.barber_block(text[], boolean),
   public.ario_phone(text), public.ario_customer_for(uuid, text, text), public.customer_profile(text, text),
   public.barber_save_customer(uuid, text, text, boolean), public.barber_club(uuid, boolean),
-  public.barber_delete_customer(uuid), public.barber_customer_stats()
+  public.barber_delete_customer(uuid), public.barber_customer_stats(), public.barber_import_customers(jsonb, boolean)
 from public, anon, authenticated;
 grant execute on function
   public.is_barber(),
@@ -478,7 +506,8 @@ grant execute on function
   public.barber_move(uuid, date, time, text), public.barber_reject(uuid, text),
   public.barber_done(uuid), public.barber_block(text[], boolean),
   public.customer_profile(text, text), public.barber_save_customer(uuid, text, text, boolean),
-  public.barber_club(uuid, boolean), public.barber_delete_customer(uuid), public.barber_customer_stats()
+  public.barber_club(uuid, boolean), public.barber_delete_customer(uuid), public.barber_customer_stats(),
+  public.barber_import_customers(jsonb, boolean)
 to authenticated;
 
 -- ---------- notifications on the barber's phone ----------
