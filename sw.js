@@ -1,6 +1,6 @@
 // Offline support: always try the network first so updates arrive, fall back to the saved copy when offline or when the host fails.
 self.window = self; importScripts("config.js"); // service names and Persian dates, for notifications
-const C = "ario-v6";
+const C = "ario-v7";
 const SHELL = ["./","index.html","barber/","barber/index.html","app.css","store.js","config.js","customer.js","barber.js","manifest.json","barber/manifest.json","icons/logo.svg","icons/logo-tools.svg","icons/logo-ring.svg","icons/logo-face.svg","icons/logo-banner.svg","icons/barber-192.png","icons/badge.png"];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // Save every file before taking over. If one keeps failing, the update is dropped and the previous version stays in use.

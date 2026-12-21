@@ -156,6 +156,146 @@ exception when unique_violation then
   raise exception 'slot_taken';
 end $$;
 
+-- ---------- customers and the customers' club ----------
+-- One row per customer. App customers sign up once (name and mobile) and every booking is linked to them.
+-- The barber also adds customers who phone or walk in, and puts customers in the club for promotions.
+-- A phone number belongs to one customer: signing up with a number the barber already added joins that row.
+
+create or replace function public.ario_phone(p text) returns text
+language sql immutable set search_path = '' as $$
+  select case
+    when p is null or trim(p) = '' then null
+    when trim(p) ~ '^\+98[0-9]{10}$' then '0' || substr(trim(p), 4)
+    when trim(p) ~ '^0098[0-9]{10}$' then '0' || substr(trim(p), 5)
+    when trim(p) ~ '^9[0-9]{9}$' then '0' || trim(p)
+    else trim(p) end;
+$$;
+
+do $$
+declare fresh boolean := to_regclass('public.customers') is null;
+begin
+  create table if not exists public.customers (
+    id         uuid primary key default gen_random_uuid(),
+    user_id    uuid unique references auth.users on delete set null,
+    name       text not null check (char_length(name) between 2 and 80),
+    phone      text unique check (phone ~ '^\+?[0-9]{10,14}$'),
+    club       boolean not null default false,
+    club_since timestamptz,
+    created_at timestamptz not null default now()
+  );
+  alter table public.bookings add column if not exists customer_id uuid references public.customers on delete set null;
+  if fresh then
+    -- customers from the bookings made so far: the latest name and number of each app user, then the barber's callers
+    insert into public.customers (user_id, name, phone)
+      select distinct on (user_id) user_id, trim(name), public.ario_phone(phone) from public.bookings
+      where user_id is not null and not by_barber order by user_id, created_at desc
+    on conflict do nothing;
+    insert into public.customers (name, phone)
+      select distinct on (public.ario_phone(phone)) trim(name), public.ario_phone(phone) from public.bookings
+      where by_barber and phone <> '' order by public.ario_phone(phone), created_at desc
+    on conflict do nothing;
+    update public.bookings b set customer_id = c.id from public.customers c
+      where b.customer_id is null
+        and (c.user_id = b.user_id or (b.by_barber and c.phone = public.ario_phone(b.phone)));
+  end if;
+end $$;
+create index if not exists bookings_customer on public.bookings (customer_id);
+
+alter table public.customers enable row level security;
+revoke all on public.customers from public, anon, authenticated;
+grant select on public.customers to authenticated;
+drop policy if exists "own row or barber" on public.customers;
+create policy "own row or barber" on public.customers for select to authenticated
+  using (user_id = (select auth.uid()) or (select public.is_barber()));
+
+-- The customer row of an app user, made or updated from the name and number they gave.
+-- If another row already has the number (the barber added them, or they used another phone before), that row becomes theirs.
+create or replace function public.ario_customer_for(p_user uuid, p_name text, p_phone text) returns uuid
+language plpgsql set search_path = '' as $$
+declare v_phone text := public.ario_phone(p_phone); mine public.customers; other public.customers;
+begin
+  if char_length(trim(coalesce(p_name, ''))) not between 2 and 80 or v_phone is null or v_phone !~ '^\+?[0-9]{10,14}$' then
+    raise exception 'bad_input';
+  end if;
+  perform public.ario_lock();
+  select * into mine from public.customers where user_id = p_user;
+  select * into other from public.customers where phone = v_phone and id is distinct from mine.id;
+  if other.id is not null then
+    if mine.id is not null then
+      update public.bookings set customer_id = other.id where customer_id = mine.id;
+      delete from public.customers where id = mine.id;
+      update public.customers set club = club or mine.club, club_since = least(club_since, mine.club_since) where id = other.id;
+    end if;
+    update public.customers set user_id = p_user, name = trim(p_name) where id = other.id;
+    return other.id;
+  elsif mine.id is not null then
+    update public.customers set name = trim(p_name), phone = v_phone where id = mine.id;
+    return mine.id;
+  end if;
+  insert into public.customers (user_id, name, phone) values (p_user, trim(p_name), v_phone) returning id into mine.id;
+  return mine.id;
+end $$;
+
+-- Sign up once, or change the name or number later.
+create or replace function public.customer_profile(p_name text, p_phone text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not_signed_in'; end if;
+  if public.ario_phone(p_phone) !~ '^09[0-9]{9}$' then raise exception 'bad_input'; end if;
+  return public.ario_customer_for(auth.uid(), p_name, p_phone);
+end $$;
+
+-- Add or change a customer. p_id null: a new one. Their number may stay empty.
+create or replace function public.barber_save_customer(p_id uuid, p_name text, p_phone text default '', p_club boolean default false)
+returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare v_phone text := public.ario_phone(p_phone); v_id uuid;
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  if char_length(trim(coalesce(p_name, ''))) not between 2 and 80 or (v_phone is not null and v_phone !~ '^\+?[0-9]{10,14}$') then
+    raise exception 'bad_input';
+  end if;
+  perform public.ario_lock();
+  if exists (select 1 from public.customers where phone = v_phone and id is distinct from p_id) then raise exception 'phone_taken'; end if;
+  if p_id is null then
+    insert into public.customers (name, phone, club, club_since)
+      values (trim(p_name), v_phone, coalesce(p_club, false), case when p_club then now() end) returning id into v_id;
+    return v_id;
+  end if;
+  update public.customers set name = trim(p_name), phone = v_phone, club = coalesce(p_club, false),
+    club_since = case when not coalesce(p_club, false) then null else coalesce(club_since, now()) end
+    where id = p_id returning id into v_id;
+  if v_id is null then raise exception 'changed'; end if;
+  return v_id;
+end $$;
+
+create or replace function public.barber_club(p_id uuid, p_on boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  update public.customers set club = p_on, club_since = case when p_on then coalesce(club_since, now()) end where id = p_id;
+  if not found then raise exception 'changed'; end if;
+end $$;
+
+-- Removes the customer from the list. Their bookings stay.
+create or replace function public.barber_delete_customer(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  delete from public.customers where id = p_id;
+end $$;
+
+-- Visits so far (done, or confirmed and in the past) and the last one, per customer.
+create or replace function public.barber_customer_stats()
+returns table (customer_id uuid, visits int, last_visit date)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  return query select b.customer_id, count(*)::int, max(b.date) from public.bookings b
+    where b.customer_id is not null and (b.status = 'done' or (b.status in ('approved','moved') and b.date < current_date))
+    group by b.customer_id;
+end $$;
+
 -- ---------- customer actions ----------
 
 create or replace function public.book(
@@ -168,6 +308,7 @@ declare
   me uuid := auth.uid();
   s  public.services;
   v_id uuid;
+  v_cust uuid;
 begin
   if me is null then raise exception 'not_signed_in'; end if;
   select * into s from public.services where id = p_service;
@@ -187,10 +328,11 @@ begin
                 and (vip or not s.vip)) then
     raise exception 'slot_taken';
   end if;
+  v_cust := public.ario_customer_for(me, p_name, p_phone);
 
-  insert into public.bookings (user_id, name, phone, service, minutes, vip, date, time, orig_date, orig_time,
+  insert into public.bookings (user_id, customer_id, name, phone, service, minutes, vip, date, time, orig_date, orig_time,
                                address, addr_note, drinks, drink_other, note)
-  values (me, trim(p_name), p_phone, s.id, s.minutes, s.vip, p_date, p_time, p_date, p_time,
+  values (me, v_cust, trim(p_name), p_phone, s.id, s.minutes, s.vip, p_date, p_time, p_date, p_time,
           coalesce(p_address, ''), coalesce(p_addr_note, ''), coalesce(p_drinks, '{}'),
           coalesce(p_drink_other, ''), coalesce(p_note, ''))
   returning id into v_id;
@@ -235,21 +377,33 @@ begin
 end $$;
 
 -- A booking the barber makes for a customer who phoned or walked in. Confirmed at once; the time must be free.
+-- p_customer: a customer from the list. Without one, a number that is new adds the caller to the list.
+drop function if exists public.barber_book(text, int, date, time, text, text, text, text);
 create or replace function public.barber_book(
   p_service text, p_minutes int, p_date date, p_time time, p_name text,
-  p_phone text default '', p_address text default '', p_note text default ''
+  p_phone text default '', p_address text default '', p_note text default '', p_customer uuid default null
 ) returns uuid
 language plpgsql security definer set search_path = '' as $$
-declare s public.services; v_id uuid;
+declare s public.services; c public.customers; v_id uuid; v_phone text := public.ario_phone(p_phone);
 begin
   if not public.is_barber() then raise exception 'not_barber'; end if;
   select * into s from public.services where id = p_service;
   if not found or s.minutes is distinct from p_minutes then raise exception 'service_mismatch'; end if;
   perform public.ario_check_time(p_date, p_time, s.minutes);
   perform public.ario_lock();
-  insert into public.bookings (by_barber, name, phone, service, minutes, vip, date, time, orig_date, orig_time, address, note)
-  values (true, trim(p_name), coalesce(p_phone, ''), s.id, s.minutes, s.vip, p_date, p_time, p_date, p_time,
-          coalesce(p_address, ''), coalesce(p_note, ''))
+  if p_customer is not null then
+    select * into c from public.customers where id = p_customer;
+    if not found then raise exception 'changed'; end if;
+  elsif v_phone is not null then
+    if v_phone !~ '^\+?[0-9]{10,14}$' then raise exception 'bad_input'; end if;
+    select * into c from public.customers where phone = v_phone;
+    if not found then
+      insert into public.customers (name, phone) values (trim(p_name), v_phone) returning * into c;
+    end if;
+  end if;
+  insert into public.bookings (by_barber, customer_id, name, phone, service, minutes, vip, date, time, orig_date, orig_time, address, note)
+  values (true, c.id, coalesce(c.name, trim(p_name)), coalesce(c.phone, v_phone, ''), s.id, s.minutes, s.vip,
+          p_date, p_time, p_date, p_time, coalesce(p_address, ''), coalesce(p_note, ''))
   returning id into v_id;
   perform public.ario_confirm(v_id, p_date, p_time, 'approved', '', true);
   return v_id;
@@ -309,17 +463,22 @@ revoke execute on function
   public.ario_check_time(date, time, int), public.ario_confirm(uuid, date, time, text, text, boolean),
   public.book(text, int, date, time, text, text, text, text, text[], text, text),
   public.cancel_booking(uuid), public.barber_approve(uuid, text, jsonb, text),
-  public.barber_book(text, int, date, time, text, text, text, text),
+  public.barber_book(text, int, date, time, text, text, text, text, uuid),
   public.barber_move(uuid, date, time, text), public.barber_reject(uuid, text),
-  public.barber_done(uuid), public.barber_block(text[], boolean)
+  public.barber_done(uuid), public.barber_block(text[], boolean),
+  public.ario_phone(text), public.ario_customer_for(uuid, text, text), public.customer_profile(text, text),
+  public.barber_save_customer(uuid, text, text, boolean), public.barber_club(uuid, boolean),
+  public.barber_delete_customer(uuid), public.barber_customer_stats()
 from public, anon, authenticated;
 grant execute on function
   public.is_barber(),
   public.book(text, int, date, time, text, text, text, text, text[], text, text),
   public.cancel_booking(uuid), public.barber_approve(uuid, text, jsonb, text),
-  public.barber_book(text, int, date, time, text, text, text, text),
+  public.barber_book(text, int, date, time, text, text, text, text, uuid),
   public.barber_move(uuid, date, time, text), public.barber_reject(uuid, text),
-  public.barber_done(uuid), public.barber_block(text[], boolean)
+  public.barber_done(uuid), public.barber_block(text[], boolean),
+  public.customer_profile(text, text), public.barber_save_customer(uuid, text, text, boolean),
+  public.barber_club(uuid, boolean), public.barber_delete_customer(uuid), public.barber_customer_stats()
 to authenticated;
 
 -- ---------- notifications on the barber's phone ----------
@@ -487,7 +646,7 @@ to service_role;
 do $$
 declare t text;
 begin
-  foreach t in array array['bookings','claims','blocks'] loop
+  foreach t in array array['bookings','claims','blocks','customers'] loop
     if not exists (select 1 from pg_publication_tables
                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);

@@ -59,6 +59,15 @@ The barber's phone can show a notification for each new customer booking, even w
 - A customer who changes phone or clears browser data no longer sees their bookings. The barber still does.
 - Someone determined could create many accounts and send fake requests. Supabase offers CAPTCHA protection for sign-ins; the app does not support it yet.
 
+## Customers and the customers' club
+Customers sign up once (name and mobile) the first time they open the app, so booking needs no typing.
+The barber panel has a **Customers** tab: club members are listed apart from the others. The barber can add,
+edit or remove a customer, put them in the club, book for them, and copy the members' numbers for an SMS promotion.
+When adding a booking by hand, typing a name or number suggests customers already on the list. Members see a gold
+"club member" badge in their app. A number belongs to one customer: if the barber added someone and they later sign up
+in the app with the same number, they become the same customer, club membership included.
+In shared mode this needs the latest `supabase.sql` (run it again; it keeps all data).
+
 ## Change services, prices or hours
 Edit `config.js` (`SERVICES`, `HOURS`, `DRINKS`). In shared mode, if you add a service or change its duration or `vip`, make the same change in the list at the top of `supabase.sql` and run it again. Otherwise the database refuses bookings for that service.
 

@@ -14,6 +14,7 @@ let B=[];          // all bookings, flattened
 let sheet=null;    // open dialog state
 let busy=false;
 let push="";       // notifications on this phone: see ARIO_PUSH in store.js
+let people=[], peopleOk=true; // the customers list, and whether the database has it yet
 
 const WEEK = () => { const out=[],d=new Date(); d.setHours(0,0,0,0); for(let i=0;i<7;i++){ const x=new Date(d); x.setDate(d.getDate()+i); out.push(dstr(x)); } return out; };
 const longDate = d => dayLabel(d)+"، "+jd(d,{day:"numeric",month:"long"});
@@ -32,6 +33,21 @@ function rebuild(){
     B.push({...it, uid:c.uid, name:c.name||"", phone:c.phone||"", st, date, time, s, rank:Number(it.rank)||s.rank, keys:slotKeys(date,time,s.min), msg:d?.note||""});
   }
 }
+/* ---------- customers ---------- */
+const normPhone = x => { let p=en(x||"").replace(/[\s()-]/g,""); if(/^\+98\d{10}$/.test(p)) p="0"+p.slice(3); else if(/^0098\d{10}$/.test(p)) p="0"+p.slice(4); else if(/^9\d{9}$/.test(p)) p="0"+p; return p; };
+const person = id => people.find(c=>c.id===id);
+const belongs = (b,c) => b.cid ? b.cid===c.id : (b.uid===c.id || (!!c.uid && b.uid===c.uid));
+const custOf = b => people.find(c=>belongs(b,c));
+const byName = (a,b) => a.name.localeCompare(b.name,"fa");
+function stats(c){
+  const today=dstr(new Date()), mine=B.filter(b=>belongs(b,c));
+  const next=mine.filter(b=>ACTIVE.includes(b.st) && b.date>=today).length;
+  if(typeof c.visits==="number") return {visits:c.visits,last:c.last,next}; // shared mode: counted by the database
+  const past=mine.filter(b=>b.st==="done" || (CONF.includes(b.st) && b.date<today));
+  return {visits:past.length,last:past.map(b=>b.date).sort().pop()||null,next};
+}
+const STAR = `<span class="bb-tag club">★ باشگاه</span>`;
+
 const overlaps = (b,keys=b.keys) => B.filter(x=>x.id!==b.id && ACTIVE.includes(x.st) && x.keys.some(k=>keys.includes(k)));
 
 function freeFor(b, date, extra=new Set()){
@@ -68,9 +84,10 @@ const decide = (b, o) => db.doc("decisions/"+b.id).set({status:o.status, date:o.
 
 async function run(fn){
   if(busy) return; busy=true; toast("در حال ذخیره…");
-  try{ await fn(); sheet=null; toast("ذخیره شد"); }
+  try{ const r=await fn(); sheet=null; toast(r?.msg||"ذخیره شد"); }
   catch(e){
-    if(["slot_taken","changed"].includes(e?.message)){ if(sheet?.kind==="add") sheet.time=null; else sheet=null; toast("این نوبت یا زمان همین الان تغییر کرد؛ دوباره بررسی کنید.", true); }
+    if(e?.message==="phone_taken") toast("این شماره برای مشتری دیگری ثبت شده است.", true);
+    else if(["slot_taken","changed"].includes(e?.message)){ if(sheet?.kind==="add") sheet.time=null; else sheet=null; toast("این نوبت یا زمان همین الان تغییر کرد؛ دوباره بررسی کنید.", true); }
     else if(e?.code==="PGRST202") toast("پایگاه داده هنوز به‌روز نشده است؛ فایل supabase.sql را دوباره اجرا کنید.", true);
     else toast("ذخیره نشد. دوباره تلاش کنید.", true);
   }
@@ -86,17 +103,21 @@ const moveTo = (b,date,time,note) => run(async()=>{ if(API) return API.move(b.id
 const reject = (b,note) => run(async()=>{ if(API) return API.reject(b.id,note); await decide(b,{status:"rejected",note}); await dropClaims(b); });
 const done = b => run(async()=>{ if(API) return API.done(b.id); await decide(b,{status:"done",note:b.msg}); });
 // a customer who phoned or walked in: confirmed straight away
-const addReady = f => !!(f.time && f.name.trim().length>=2 && (!svc(f.svc)?.home || f.address.trim().length>=5));
+const addReady = f => !!(f.time && (person(f.cid) || f.name.trim().length>=2) && (!svc(f.svc)?.home || f.address.trim().length>=5));
 function addBooking(){
-  const f=sheet, s=svc(f.svc), phone=en(f.phone).replace(/[\s()-]/g,"");
+  const f=sheet, s=svc(f.svc), cu=person(f.cid), phone=cu?cu.phone||"":normPhone(f.phone);
   if(busy || !s || !addReady(f)) return;
-  if(phone && !/^\+?\d{10,14}$/.test(phone)){ $("ad-err").textContent="شمارهٔ تلفن کامل نیست؛ با کد وارد کنید یا خالی بگذارید."; $("ad-phone").focus(); return; }
+  if(!cu && phone && !/^\+?\d{10,14}$/.test(phone)){ $("ad-err").textContent="شمارهٔ تلفن کامل نیست؛ با کد وارد کنید یا خالی بگذارید."; $("ad-phone").focus(); return; }
   if(!freeFor({id:null,s},f.date).includes(f.time)){ f.time=null; render(); toast("این زمان همین الان پر شد؛ زمان دیگری انتخاب کنید.", true); return; }
-  const name=f.name.trim(), id="m"+Date.now().toString(36)+Math.random().toString(36).slice(2,7), keys=slotKeys(f.date,f.time,s.min);
+  const name=cu?cu.name:f.name.trim(), id="m"+Date.now().toString(36)+Math.random().toString(36).slice(2,7), keys=slotKeys(f.date,f.time,s.min);
   const it={id,service:s.id,rank:s.rank,date:f.date,time:f.time,origDate:f.date,origTime:f.time,slots:keys,status:"pending",created:Date.now(),note:f.note.trim(),address:s.home?f.address.trim():"",addrNote:"",drinks:[],drinkOther:"",byBarber:true};
   return run(async()=>{
-    if(API) await API.add(it,name,phone);
+    if(API) await API.add(it,name,phone,cu?.id);
     else {
+      // a new number joins the customers list, as in the database
+      let c=cu||(phone&&people.find(x=>x.phone===phone));
+      if(!c && phone && peopleOk){ c={id:"c"+id.slice(1),name,phone,club:false,since:null,created:Date.now()}; await db.doc("customers/"+c.id).set(c); }
+      if(c) it.cid=c.id;
       for(const k of keys) await db.doc("taken/"+k+"_"+id).set({slot:k,date:f.date,rank:s.rank,bid:id,uid:id});
       await decide(it,{status:"approved"});
       await db.doc("bookings/"+id).set({name,phone,items:[it],updated:Date.now()});
@@ -104,6 +125,31 @@ function addBooking(){
     V.tab="day"; V.day=f.date;
   });
 }
+function saveCust(){
+  const f=sheet, name=f.name.trim(), phone=normPhone(f.phone), err=$("cu-err");
+  if(busy) return;
+  if(name.length<2){ err.textContent="نام مشتری را وارد کنید."; $("cu-name").focus(); return; }
+  if(phone && !/^\+?\d{10,14}$/.test(phone)){ err.textContent="شمارهٔ تلفن کامل نیست؛ با کد وارد کنید یا خالی بگذارید."; $("cu-phone").focus(); return; }
+  const twin=phone&&people.find(c=>c.phone===phone&&c.id!==f.id);
+  if(twin){ err.textContent="این شماره برای «"+twin.name+"» ثبت شده است."; $("cu-phone").focus(); return; }
+  return run(async()=>{
+    if(API) return API.saveCustomer(f.id,name,phone,f.club);
+    const old=person(f.id)||{created:Date.now()};
+    await db.doc("customers/"+(f.id||"c"+Date.now().toString(36)+Math.random().toString(36).slice(2,6))).set({...old,id:undefined,name,phone,club:f.club,since:f.club?(old.since||Date.now()):null});
+  });
+}
+const setClub = (c,on) => run(async()=>{
+  if(API) await API.club(c.id,on); else await db.doc("customers/"+c.id).set({...c,id:undefined,club:on,since:on?(c.since||Date.now()):null});
+  return {msg:on?c.name+" عضو باشگاه شد.":c.name+" از باشگاه خارج شد."};
+});
+const dropCust = c => run(async()=>{ if(API) return API.dropCustomer(c.id); await db.doc("customers/"+c.id).delete(); });
+async function copyClub(){
+  const nums=people.filter(c=>c.club&&c.phone).sort(byName).map(c=>c.phone);
+  if(!nums.length){ toast("هیچ عضوی شمارهٔ تلفن ندارد.",true); return; }
+  try{ await navigator.clipboard.writeText(nums.join("\n")); toast(fa(nums.length)+" شماره کپی شد؛ در پیامک یا پیام‌رسان بچسبانید."); }
+  catch(e){ sheet={kind:"copy",text:nums.join("\n")}; render(); }
+}
+
 const toggleBlock = (date,slot) => run(async()=>{ if(API) return API.block([slot],!blocks.has(slot)); blocks.has(slot) ? await db.doc("blocks/"+slot).delete() : await db.doc("blocks/"+slot).set({slot,date}); });
 const blockDay = (date,on) => run(async()=>{
   const h=HOURS[parseD(date).getDay()]; if(!h) return;
@@ -142,7 +188,7 @@ function toast(t,err){ let e=$("bb-toast"); if(!e){ e=document.createElement("di
 
 function detail(b){
   const dr=[...(b.drinks||[]),b.drinkOther].filter(Boolean).join("، ");
-  return `<div class="bb-who"><b>${esc(b.name)}</b>${b.phone?` · <a href="tel:${esc(b.phone)}" dir="ltr">${esc(fa(b.phone))}</a>`:""}${b.byBarber?` <span class="bb-st">تلفنی</span>`:""}</div>
+  return `<div class="bb-who"><b>${esc(b.name)}</b>${custOf(b)?.club?" "+STAR:""}${b.phone?` · <a href="tel:${esc(b.phone)}" dir="ltr">${esc(fa(b.phone))}</a>`:""}${b.byBarber?` <span class="bb-st">تلفنی</span>`:""}</div>
    <div class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · ${money(b.s.price)}</div>
    ${b.address?`<div class="bb-meta">آدرس: ${esc(b.address)}${b.addrNote?"، "+esc(b.addrNote):""}</div>`:""}
    ${dr?`<div class="bb-meta">پذیرایی: ${esc(dr)}</div>`:""}
@@ -210,16 +256,59 @@ function pAvail(){
    <p class="bb-lead" style="margin-top:14px"><span class="bb-key bk"></span> رزرو شده <span class="bb-key pd"></span> در انتظار <span class="bb-key bl"></span> بسته</p>`;
 }
 
+function pCust(){
+  if(!peopleOk) return `<p class="bb-empty">برای فهرست مشتریان و باشگاه، فایل supabase.sql را یک بار دیگر در Supabase اجرا کنید.</p>`;
+  const n=people.filter(c=>c.club).length;
+  return `<div class="bb-kpis"><div><b>${fa(people.length)}</b><small>مشتری</small></div><div><b>${fa(n)}</b><small>عضو باشگاه</small></div><div><b>${fa(people.filter(c=>c.uid).length)}</b><small>با برنامه</small></div></div>
+   <div class="bb-act" style="margin-bottom:10px"><button class="bb-b ok" data-cnew="1">+ مشتری جدید</button>${n?`<button class="bb-b" data-copy="1">کپی شماره‌های اعضای باشگاه</button>`:""}</div>
+   <input id="cu-q" class="bb-q" type="search" placeholder="جستجوی نام یا شماره" autocomplete="off" value="${esc(V.q||"")}">
+   <div id="cu-list">${cuList()}</div>`;
+}
+function cuList(){
+  const q=en(V.q||"").trim().toLowerCase(), qd=normPhone(q).replace(/\D/g,"");
+  const list=people.filter(c=>!q || c.name.toLowerCase().includes(q) || (qd.length>=3 && (c.phone||"").includes(qd))).sort(byName);
+  if(!people.length) return `<p class="bb-empty">هنوز مشتری‌ای نیست. مشتریانی که در برنامه ثبت‌نام می‌کنند یا برایشان نوبت می‌گذارید، این‌جا می‌آیند.</p>`;
+  if(!list.length) return `<p class="bb-empty">مشتری‌ای با این نام یا شماره پیدا نشد.</p>`;
+  const row=c=>{ const st=stats(c);
+    return `<article class="bb-cu${c.club?" club":""}">
+      <div class="bb-who"><b>${esc(c.name)}</b>${c.club?" "+STAR:""}${c.uid?` <span class="bb-st">برنامه</span>`:""}${c.phone?` · <a href="tel:${esc(c.phone)}" dir="ltr">${esc(fa(c.phone))}</a>`:""}</div>
+      <div class="bb-meta">${st.visits?fa(st.visits)+" مراجعه"+(st.last?" · آخرین: "+esc(jd(st.last,{day:"numeric",month:"long"})):""):"بدون مراجعه"}${st.next?" · "+fa(st.next)+" نوبت پیش رو":""}${c.club&&c.since?" · عضو از "+esc(jd(new Date(c.since),{day:"numeric",month:"long",year:"numeric"})):""}</div>
+      <div class="bb-act"><button class="bb-b${c.club?"":" ok"}" data-club="${esc(c.id)}">${c.club?"خروج از باشگاه":"افزودن به باشگاه"}</button><button class="bb-b" data-cbook="${esc(c.id)}">نوبت</button><button class="bb-b" data-cedit="${esc(c.id)}">ویرایش</button></div></article>`; };
+  const club=list.filter(c=>c.club), rest=list.filter(c=>!c.club);
+  return (club.length?`<h3 class="bb-sec">اعضای باشگاه مشتریان (${fa(club.length)})</h3>${club.map(row).join("")}`:"")
+    + (rest.length?`<h3 class="bb-sec">سایر مشتریان (${fa(rest.length)})</h3>${rest.map(row).join("")}`:"");
+}
+function pickList(f){
+  if(!peopleOk || !people.length) return "";
+  const q=f.name.trim().toLowerCase(), qd=normPhone(f.phone).replace(/\D/g,"");
+  const hit=people.filter(c=>(q && c.name.toLowerCase().includes(q)) || (qd.length>=3 && (c.phone||"").includes(qd))).sort((a,b)=>b.club-a.club||byName(a,b)).slice(0,6);
+  if(!q && qd.length<3) return `<p class="bb-meta">نام یا شماره را بنویسید تا مشتریان ثبت‌شده پیشنهاد شوند.</p>`;
+  if(!hit.length) return `<p class="bb-meta">مشتری تازه است${qd.length>=10?"؛ با ثبت نوبت به فهرست مشتریان اضافه می‌شود":""}.</p>`;
+  return `<div class="bb-picks">${hit.map(c=>`<button class="bb-pk" data-pick="${esc(c.id)}"><b>${esc(c.name)}</b>${c.club?" ★":""}<small dir="ltr">${esc(fa(c.phone||""))}</small></button>`).join("")}</div>`;
+}
+function pCustSheet(){
+  const f=sheet, c=person(f.id);
+  return `<h3>${c?"ویرایش مشتری":"مشتری جدید"}</h3>
+   <label class="bb-f">نام<input id="cu-name" maxlength="80" autocomplete="off" value="${esc(f.name)}"></label>
+   <label class="bb-f">شمارهٔ تلفن (اختیاری)<input id="cu-phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" value="${esc(f.phone)}"></label>
+   <label class="bb-chk"><input type="checkbox" id="cu-club" ${f.club?"checked":""}> عضو باشگاه مشتریان (برای پیشنهادها و تخفیف‌ها)</label>
+   ${c?.uid?`<p class="bb-meta">این مشتری برنامه را نصب کرده و عضویتش را در برنامه می‌بیند.</p>`:""}
+   <p class="err" id="cu-err" role="alert"></p>
+   <div class="bb-act"><button class="bb-b ok" id="sh-go">ذخیره</button><button class="bb-b" id="sh-x">انصراف</button>${c?`<button class="bb-b no" data-cdel="${esc(c.id)}">حذف از فهرست</button>`:""}</div>`;
+}
+
 // customers added by the barber do not have the app, so it cannot tell them about a change
 const CALL='<p class="bb-call">این نوبت را خودتان ثبت کرده‌اید؛ برای خبر دادن تغییر، با مشتری تماس بگیرید.</p>';
 function pAdd(){
-  const f=sheet, s=svc(f.svc), ts=s?freeFor({id:null,s},f.date):[];
+  const f=sheet, s=svc(f.svc), ts=s?freeFor({id:null,s},f.date):[], cu=person(f.cid);
   if(f.time && !ts.includes(f.time)) f.time=null;
   return `<h3>ثبت نوبت تلفنی</h3><p class="bb-meta">برای مشتری‌ای که تماس گرفته یا حضوری آمده است. نوبت همان لحظه قطعی می‌شود.</p>
      <label class="bb-f">خدمت<select id="ad-svc"><option value="">انتخاب کنید…</option>${SERVICES.map(x=>`<option value="${x.id}"${f.svc===x.id?" selected":""}>${esc(x.name)} · ${fa(x.min)} دقیقه</option>`).join("")}</select></label>
      ${s?`${dayChips(f.date,"data-sd")}${ts.length?`<div class="bb-times">${ts.map(t=>`<button class="bb-t" data-st="${t}" aria-pressed="${f.time===t}">${fa(t)}</button>`).join("")}</div>`:`<p class="bb-empty">زمان آزادی در این روز نیست.</p>`}`:""}
-     <label class="bb-f">نام مشتری<input id="ad-name" maxlength="80" autocomplete="off" value="${esc(f.name)}"></label>
+     ${cu?`<div class="bb-pick"><span>مشتری: <b>${esc(cu.name)}</b>${cu.club?" "+STAR:""}${cu.phone?`<br><span dir="ltr">${esc(fa(cu.phone))}</span>`:""}</span><button class="bb-b" data-unpick="1">تغییر</button></div>`
+     :`<label class="bb-f">نام مشتری<input id="ad-name" maxlength="80" autocomplete="off" value="${esc(f.name)}"></label>
      <label class="bb-f">شمارهٔ تلفن (اختیاری)<input id="ad-phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" value="${esc(f.phone)}"></label>
+     <div id="ad-pick">${pickList(f)}</div>`}
      ${s?.home?`<label class="bb-f">آدرس<textarea id="ad-address" maxlength="500">${esc(f.address)}</textarea></label>`:""}
      <label class="bb-f">یادداشت (اختیاری)<input id="ad-note" maxlength="500" autocomplete="off" value="${esc(f.note)}"></label>
      <p class="err" id="ad-err" role="alert"></p>
@@ -230,6 +319,8 @@ const wrapSheet = body => `<div class="bb-ov" id="sh-ov"><div class="bb-sheet" r
 function pSheet(){
   if(!sheet) return "";
   if(sheet.kind==="add") return wrapSheet(pAdd());
+  if(sheet.kind==="cust") return wrapSheet(pCustSheet());
+  if(sheet.kind==="copy") return wrapSheet(`<h3>شماره‌های اعضای باشگاه</h3><p class="bb-meta">همه را انتخاب و کپی کنید، سپس در پیامک یا پیام‌رسان بچسبانید.</p><textarea class="bb-copy" readonly rows="8">${esc(sheet.text)}</textarea><div class="bb-act"><button class="bb-b" id="sh-x">بستن</button></div>`);
   const b=B.find(x=>x.id===sheet.id); if(!b) return "";
   let body="";
   if(sheet.kind==="move"){
@@ -264,13 +355,14 @@ function render(){
   else if(conn==="err") main=`<p class="bb-empty">اتصال به پایگاه داده برقرار نشد. اینترنت و تنظیمات را بررسی کنید.</p><div class="bb-act" style="justify-content:center"><button class="bb-b" data-retry="1">تلاش دوباره</button></div>`;
   else if(conn!=="ok"||owner===null) main=`<p class="bb-empty">در حال بارگذاری…</p>`;
   else if(!owner) main=`<p class="bb-empty">این پنل فقط برای آرایشگر (صاحب برنامه) باز می‌شود.</p>`;
-  else main = (V.tab==="av"?"":`<button class="bb-b ok bb-add" data-add="1">+ ثبت نوبت تلفنی</button>`)+(V.tab==="req"?pPush()+pReq():V.tab==="day"?pDay():pAvail());
+  else main = (["av","cu"].includes(V.tab)?"":`<button class="bb-b ok bb-add" data-add="1">+ ثبت نوبت تلفنی</button>`)+(V.tab==="req"?pPush()+pReq():V.tab==="day"?pDay():V.tab==="cu"?pCust():pAvail());
   app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><img src="../icons/logo-face.svg" alt="">پنل آرایشگر</div>
      <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+b.s.price,0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
    <main class="bb-main">${main}</main>
    <nav class="bb-nav"><div class="bb-in">
      <button data-tab="req" aria-current="${V.tab==="req"}">درخواست‌ها${pendN?`<span class="bb-badge">${fa(pendN)}</span>`:""}</button>
      <button data-tab="day" aria-current="${V.tab==="day"}">برنامهٔ روز</button>
+     <button data-tab="cu" aria-current="${V.tab==="cu"}">مشتریان</button>
      <button data-tab="av" aria-current="${V.tab==="av"}">ساعات کاری</button></div></nav>
    ${pSheet()}`;
   scrollTo(0,y); const sh=document.querySelector(".bb-sheet"); if(sh) sh.scrollTop=sy;
@@ -279,14 +371,20 @@ function render(){
 /* ---------- events ---------- */
 const find = id => B.find(b=>b.id===id);
 document.addEventListener("click",e=>{
-  if(e.target.id==="sh-ov"){ if(sheet?.kind==="add") return; sheet=null; render(); return; }
+  if(e.target.id==="sh-ov"){ if(["add","cust"].includes(sheet?.kind)) return; sheet=null; render(); return; }
   const t=e.target.closest("button"); if(!t) return;
   const d=t.dataset;
   if(d.tab){ V.tab=d.tab; sheet=null; render(); scrollTo(0,0); }
   else if(d.retry) location.reload();
   else if(d.push) doPush(d.push);
   else if(d.out) window.ARIO_LOGIN.signOut();
-  else if(d.add){ sheet={kind:"add",svc:"",date:V.tab==="day"?V.day:dstr(new Date()),time:null,name:"",phone:"",address:"",note:""}; render(); }
+  else if(d.add||d.cbook){ sheet={kind:"add",svc:"",date:V.tab==="day"?V.day:dstr(new Date()),time:null,name:"",phone:"",address:"",note:"",cid:d.cbook||null}; render(); }
+  else if(d.pick){ sheet.cid=d.pick; render(); }
+  else if(d.unpick){ sheet.cid=null; render(); }
+  else if(d.cnew||d.cedit){ const c=person(d.cedit); sheet={kind:"cust",id:c?.id||null,name:c?.name||"",phone:c?.phone?fa(c.phone):"",club:!!c?.club}; render(); }
+  else if(d.club){ const c=person(d.club); if(c) setClub(c,!c.club); }
+  else if(d.cdel){ if(t.classList.contains("arm")){ const c=person(d.cdel); if(c) dropCust(c); } else { t.classList.add("arm"); t.textContent="برای حذف دوباره بزنید"; } }
+  else if(d.copy) copyClub();
   else if(d.day){ V.day=d.day; render(); }
   else if(d.ap){ const b=find(d.ap); const hard=overlaps(b).filter(x=>CONF.includes(x.st));
     if(!hard.length) approve(b);
@@ -300,6 +398,7 @@ document.addEventListener("click",e=>{
   else if(d.bday){ blockDay(V.day,d.bday==="1"); }
   else if(t.id==="sh-x"){ sheet=null; render(); }
   else if(t.id==="sh-go"&&sheet.kind==="add") addBooking();
+  else if(t.id==="sh-go"&&sheet.kind==="cust") saveCust();
   else if(t.id==="sh-go"){ const b=find(sheet.id), note=($("sh-note")?.value||"").trim();
     if(sheet.kind==="move") moveTo(b,sheet.date,sheet.time,note);
     else if(sheet.kind==="reject") reject(b,note);
@@ -307,13 +406,17 @@ document.addEventListener("click",e=>{
 });
 document.addEventListener("input",e=>{ if(e.target.id==="sh-note"&&sheet) sheet.note=e.target.value;
   const k={"ad-name":"name","ad-phone":"phone","ad-address":"address","ad-note":"note"}[e.target.id];
-  if(k&&sheet?.kind==="add"){ sheet[k]=e.target.value; $("ad-err").textContent=""; $("sh-go").disabled=!addReady(sheet); } });
-document.addEventListener("change",e=>{ if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } });
+  if(k&&sheet?.kind==="add"){ sheet[k]=e.target.value; $("ad-err").textContent=""; $("sh-go").disabled=!addReady(sheet); const pk=$("ad-pick"); if(pk&&["name","phone"].includes(k)) pk.innerHTML=pickList(sheet); }
+  const ck={"cu-name":"name","cu-phone":"phone"}[e.target.id]; if(ck&&sheet?.kind==="cust"){ sheet[ck]=e.target.value; $("cu-err").textContent=""; }
+  if(e.target.id==="cu-q"){ V.q=e.target.value; $("cu-list").innerHTML=cuList(); } });
+document.addEventListener("change",e=>{ if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } if(e.target.id==="cu-club"&&sheet) sheet.club=e.target.checked; });
 addEventListener("keydown",e=>{ if(e.key==="Escape"&&sheet){ sheet=null; render(); } });
 addEventListener("claude:export",e=>e.detail.setRows("#app",B.filter(b=>b.st!=="cancelled").map(b=>({تاریخ:longDate(b.date),ساعت:fa(b.time),مشتری:b.name,تلفن:b.phone,خدمت:b.s.name,وضعیت:STATUS[b.st]||b.st,آدرس:b.address||"",توضیح:b.note||""}))));
 
 /* ---------- data ---------- */
-let rt=0; const later=()=>{ clearTimeout(rt); rt=setTimeout(()=>{ rebuild(); if(!document.activeElement?.matches?.(".bb-sheet input,.bb-sheet textarea,.bb-sheet select")) render(); },60); };
+let rt=0; const later=()=>{ clearTimeout(rt); rt=setTimeout(()=>{ rebuild(); const a=document.activeElement;
+  if(a?.id==="cu-q"){ const l=$("cu-list"); if(l) l.innerHTML=cuList(); } // keep typing in the search box
+  else if(!a?.matches?.(".bb-sheet input,.bb-sheet textarea,.bb-sheet select")) render(); },60); };
 async function connect(){
   const timer=setTimeout(()=>{ if(conn==="connecting"){ toast("اتصال کند است…"); } },10000);
   try{
@@ -326,6 +429,8 @@ async function connect(){
     db.collection("decisions").onSnapshot(s=>{ decs=new Map(s.docs.map(x=>[x.id,x.data()])); later(); },()=>{});
     db.collection("taken").onSnapshot(s=>{ const m=new Map(),bb=new Map(); for(const x of s.docs){ const v=x.data(); if(!v.slot) continue; (m.get(v.slot)||m.set(v.slot,[]).get(v.slot)).push(v); (bb.get(v.bid)||bb.set(v.bid,[]).get(v.bid)).push(v); } claims=m; byBid=bb; later(); },()=>{});
     db.collection("blocks").onSnapshot(s=>{ blocks=new Set(s.docs.map(x=>x.data().slot||x.id)); later(); },()=>{});
+    db.collection("customers").onSnapshot(s=>{ people=s.docs.map(x=>({...x.data(),id:x.id})).filter(c=>typeof c.name==="string"); later(); },()=>{ peopleOk=false; later(); });
+    db.doc("meta/customers").onSnapshot(s=>{ peopleOk=!s.exists||!!s.data()?.ok; later(); },()=>{});
     render();
   }catch(e){ clearTimeout(timer); conn="err"; render(); }
 }
