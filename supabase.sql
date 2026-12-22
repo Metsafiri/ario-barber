@@ -22,6 +22,13 @@ insert into public.services (id, minutes, vip) values
   ('style',   30, false),
   ('kids',    30, false)
 on conflict (id) do update set minutes = excluded.minutes, vip = excluded.vip;
+-- Prices (toman). These are only the starting values: the barber changes prices in the panel, and running
+-- this file again keeps the barber's prices.
+alter table public.services add column if not exists price int check (price between 0 and 1000000000);
+update public.services s set price = v.p from (values
+  ('vip', 2500000), ('groom', 4500000), ('home', 1800000), ('full', 900000),
+  ('facial', 750000), ('hair', 500000), ('style', 250000), ('kids', 300000)
+) v(id, p) where s.id = v.id and s.price is null;
 
 -- Who may use the barber panel (see README.md for adding yourself).
 create table if not exists public.barbers (
@@ -52,6 +59,11 @@ create table if not exists public.bookings (
 );
 -- Bookings the barber adds for customers who phone or walk in: no account, and the phone may be empty.
 alter table public.bookings add column if not exists by_barber boolean not null default false;
+-- The price when it was booked, so later price changes leave past bookings alone.
+alter table public.bookings add column if not exists price int;
+-- Reminders already sent: to the customer (1 hour before), to the barber (30 minutes before).
+alter table public.bookings add column if not exists remind_c boolean not null default false;
+alter table public.bookings add column if not exists remind_b boolean not null default false;
 alter table public.bookings drop constraint if exists bookings_phone_check;
 alter table public.bookings add constraint bookings_phone_check
   check (phone ~ '^\+?[0-9]{10,14}$' or (by_barber and phone = ''));
@@ -81,6 +93,17 @@ create table if not exists public.blocks (
 );
 create index if not exists blocks_date on public.blocks (date);
 
+-- Working hours the barber set for a day, in minutes from midnight (0 to 1440). Both null: closed that day.
+-- A day without a row uses the usual hours in config.js.
+create table if not exists public.work_hours (
+  date      date primary key,
+  open_min  int,
+  close_min int,
+  check ((open_min is null and close_min is null)
+         or (open_min between 0 and 1410 and close_min between 30 and 1440 and open_min < close_min
+             and open_min % 30 = 0 and close_min % 30 = 0))
+);
+
 -- ---------- who can read what ----------
 
 create or replace function public.is_barber() returns boolean
@@ -93,10 +116,11 @@ alter table public.barbers  enable row level security;
 alter table public.bookings enable row level security;
 alter table public.claims   enable row level security;
 alter table public.blocks   enable row level security;
+alter table public.work_hours enable row level security;
 
-revoke all on public.services, public.barbers, public.bookings, public.claims, public.blocks
+revoke all on public.services, public.barbers, public.bookings, public.claims, public.blocks, public.work_hours
   from public, anon, authenticated;
-grant select on public.bookings, public.claims, public.blocks to authenticated;
+grant select on public.bookings, public.claims, public.blocks, public.services, public.work_hours to authenticated;
 
 drop policy if exists "own bookings or barber" on public.bookings;
 create policy "own bookings or barber" on public.bookings for select to authenticated
@@ -105,6 +129,10 @@ drop policy if exists "signed in" on public.claims;
 create policy "signed in" on public.claims for select to authenticated using (true);
 drop policy if exists "signed in" on public.blocks;
 create policy "signed in" on public.blocks for select to authenticated using (true);
+drop policy if exists "signed in" on public.services;
+create policy "signed in" on public.services for select to authenticated using (true);
+drop policy if exists "signed in" on public.work_hours;
+create policy "signed in" on public.work_hours for select to authenticated using (true);
 
 -- ---------- internal helpers (not callable from the apps) ----------
 
@@ -151,7 +179,9 @@ begin
   insert into public.claims (slot, vip, date, booking_id, confirmed)
     select s, b.vip, p_date, p_id, true from public.ario_slots(p_date, p_time, b.minutes) s;
   update public.bookings set date = p_date, time = p_time, status = p_status,
-    barber_note = left(coalesce(p_note, ''), 500) where id = p_id;
+    barber_note = left(coalesce(p_note, ''), 500),
+    remind_c = remind_c and (date, time) = (p_date, p_time), remind_b = remind_b and (date, time) = (p_date, p_time)
+    where id = p_id;
 exception when unique_violation then
   raise exception 'slot_taken';
 end $$;
@@ -383,6 +413,7 @@ declare
   s  public.services;
   v_id uuid;
   v_cust uuid;
+  h  public.work_hours;
 begin
   if me is null then raise exception 'not_signed_in'; end if;
   select * into s from public.services where id = p_service;
@@ -391,6 +422,12 @@ begin
   if p_phone is null or p_phone !~ '^\+?[0-9]{10,14}$' then raise exception 'bad_input'; end if;
   perform public.ario_check_time(p_date, p_time, s.minutes);
   perform public.ario_lock();
+  -- the barber's hours for that day, if set
+  select * into h from public.work_hours where date = p_date;
+  if found and (h.open_min is null or extract(epoch from p_time)::int / 60 < h.open_min
+                or extract(epoch from p_time)::int / 60 + s.minutes > h.close_min) then
+    raise exception 'closed';
+  end if;
 
   if (select count(*) from public.bookings where user_id = me and date >= current_date
       and status in ('pending','approved','moved')) >= 5 then
@@ -404,9 +441,9 @@ begin
   end if;
   v_cust := public.ario_customer_for(me, p_name, p_phone);
 
-  insert into public.bookings (user_id, customer_id, name, phone, service, minutes, vip, date, time, orig_date, orig_time,
+  insert into public.bookings (user_id, customer_id, name, phone, service, minutes, vip, price, date, time, orig_date, orig_time,
                                address, addr_note, drinks, drink_other, note)
-  values (me, v_cust, trim(p_name), p_phone, s.id, s.minutes, s.vip, p_date, p_time, p_date, p_time,
+  values (me, v_cust, trim(p_name), p_phone, s.id, s.minutes, s.vip, s.price, p_date, p_time, p_date, p_time,
           coalesce(p_address, ''), coalesce(p_addr_note, ''), coalesce(p_drinks, '{}'),
           coalesce(p_drink_other, ''), coalesce(p_note, ''))
   returning id into v_id;
@@ -490,8 +527,8 @@ begin
       insert into public.customers (name, phone) values (trim(p_name), v_phone) returning * into c;
     end if;
   end if;
-  insert into public.bookings (by_barber, customer_id, name, phone, service, minutes, vip, date, time, orig_date, orig_time, address, note)
-  values (true, c.id, coalesce(c.name, trim(p_name)), coalesce(c.phone, v_phone, ''), s.id, s.minutes, s.vip,
+  insert into public.bookings (by_barber, customer_id, name, phone, service, minutes, vip, price, date, time, orig_date, orig_time, address, note)
+  values (true, c.id, coalesce(c.name, trim(p_name)), coalesce(c.phone, v_phone, ''), s.id, s.minutes, s.vip, s.price,
           p_date, p_time, p_date, p_time, coalesce(p_address, ''), coalesce(p_note, ''))
   returning id into v_id;
   perform public.ario_confirm(v_id, p_date, p_time, 'approved', '', true);
@@ -545,6 +582,35 @@ begin
   end if;
 end $$;
 
+-- Working hours for one day. p_closed: closed all day. p_open null (and not closed): back to the usual hours.
+-- Bookings already made are left alone; the panel shows any that fall outside the new hours.
+create or replace function public.barber_set_hours(p_date date, p_open int, p_close int, p_closed boolean default false) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  if p_date is null or p_date not between current_date - 1 and current_date + 60 then raise exception 'bad_input'; end if;
+  delete from public.work_hours where date < current_date - 7;
+  if coalesce(p_closed, false) then
+    insert into public.work_hours values (p_date, null, null) on conflict (date) do update set open_min = null, close_min = null;
+  elsif p_open is null then
+    delete from public.work_hours where date = p_date;
+  else
+    insert into public.work_hours values (p_date, p_open, p_close)
+      on conflict (date) do update set open_min = excluded.open_min, close_min = excluded.close_min;
+  end if;
+exception when check_violation then raise exception 'bad_input';
+end $$;
+
+-- A new price for a service. Bookings already made keep the price they were made at.
+create or replace function public.barber_set_price(p_service text, p_price int) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  if p_price is null or p_price not between 0 and 1000000000 then raise exception 'bad_input'; end if;
+  update public.services set price = p_price where id = p_service;
+  if not found then raise exception 'changed'; end if;
+end $$;
+
 -- ---------- who can call what ----------
 
 revoke execute on function
@@ -558,7 +624,8 @@ revoke execute on function
   public.ario_phone(text), public.ario_customer_for(uuid, text, text), public.customer_profile(text, text),
   public.barber_save_customer(uuid, text, text, boolean), public.barber_club(uuid, boolean),
   public.barber_delete_customer(uuid), public.barber_customer_stats(), public.barber_import_customers(jsonb, boolean),
-  public.rate_booking(uuid, int, text), public.barber_rate_customer(uuid, int), public.barber_reviews(int)
+  public.rate_booking(uuid, int, text), public.barber_rate_customer(uuid, int), public.barber_reviews(int),
+  public.barber_set_hours(date, int, int, boolean), public.barber_set_price(text, int)
 from public, anon, authenticated;
 grant execute on function
   public.is_barber(),
@@ -570,7 +637,8 @@ grant execute on function
   public.customer_profile(text, text), public.barber_save_customer(uuid, text, text, boolean),
   public.barber_club(uuid, boolean), public.barber_delete_customer(uuid), public.barber_customer_stats(),
   public.barber_import_customers(jsonb, boolean),
-  public.rate_booking(uuid, int, text), public.barber_rate_customer(uuid, int), public.barber_reviews(int)
+  public.rate_booking(uuid, int, text), public.barber_rate_customer(uuid, int), public.barber_reviews(int),
+  public.barber_set_hours(date, int, int, boolean), public.barber_set_price(text, int)
 to authenticated;
 
 -- ---------- notifications ----------
@@ -615,7 +683,7 @@ create table if not exists public.push_queue (
   taken_at   timestamptz,
   check (num_nonnulls(booking_id, endpoint) = 1)
 );
--- new, cancel (to the barber); approved, moved, declined, rejected, done (to the customer)
+-- new, cancel, soon (to the barber); approved, moved, declined, rejected, done, remind (to the customer)
 alter table public.push_queue add column if not exists kind text not null default 'new';
 create index if not exists push_queue_booking on public.push_queue (booking_id);
 
@@ -689,6 +757,44 @@ end $$;
 drop trigger if exists ario_push_change on public.bookings;
 create trigger ario_push_change after update of status, date, time on public.bookings
   for each row execute function public.ario_push_change();
+
+-- Reminders: the customer 1 hour before a confirmed booking, the barber 30 minutes before.
+-- Run every minute by pg_cron (set up below). Each booking is reminded once; moving it reminds again.
+create or replace function public.ario_remind() returns int
+language plpgsql security definer set search_path = '' as $$
+declare n int := 0; m int := 0;
+begin
+  with c as (
+    update public.bookings set remind_c = true
+    where not remind_c and status in ('approved','moved') and user_id is not null and not by_barber
+      and (date + time) at time zone 'Asia/Tehran' between now() + interval '5 minutes' and now() + interval '60 minutes'
+    returning id, user_id)
+  insert into public.push_queue (booking_id, kind)
+    select c.id, 'remind' from c where exists (select 1 from public.customer_push p where p.user_id = c.user_id);
+  get diagnostics n = row_count;
+  with b as (
+    update public.bookings set remind_b = true
+    where not remind_b and status in ('approved','moved')
+      and (date + time) at time zone 'Asia/Tehran' between now() + interval '2 minutes' and now() + interval '30 minutes'
+    returning id)
+  insert into public.push_queue (booking_id, kind)
+    select b.id, 'soon' from b where exists (select 1 from public.push_subs);
+  get diagnostics m = row_count;
+  if n + m > 0 then perform public.ario_push_wake(); end if;
+  return n + m;
+end $$;
+
+do $$
+begin
+  begin
+    create extension if not exists pg_cron with schema pg_catalog;
+  exception when others then
+    raise notice 'reminders need pg_cron, which is not available here: %', sqlerrm;
+  end;
+  if to_regnamespace('cron') is not null then
+    perform cron.schedule('ario-reminders', '* * * * *', 'select public.ario_remind()');
+  end if;
+end $$;
 
 -- The public key phones need to subscribe. Null the first time: the function is making it, ask again.
 create or replace function public.barber_push_key() returns text
@@ -799,15 +905,16 @@ begin
     'private', (select private_key from public.push_config),
     'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id,
         'to', case when q.endpoint is not null then (select coalesce(jsonb_agg(x), '[]') from jsonb_array_elements(barber_subs) x where x->>'endpoint' = q.endpoint)
-                   when q.kind in ('new','cancel') then barber_subs
+                   when q.kind in ('new','cancel','soon') then barber_subs
                    else (select coalesce(jsonb_agg(jsonb_build_object('endpoint', c.endpoint, 'p256dh', c.p256dh, 'auth', c.auth)), '[]')
                          from public.customer_push c where c.user_id = b.user_id) end,
         'data', case when q.endpoint is not null then '{"test": true}'::jsonb
-                     else jsonb_build_object('kind', q.kind, 'for', case when q.kind in ('new','cancel') then 'barber' else 'customer' end,
+                     else jsonb_build_object('kind', q.kind, 'for', case when q.kind in ('new','cancel','soon') then 'barber' else 'customer' end,
                        'booking', jsonb_build_object('id', b.id, 'name', b.name, 'service', b.service, 'date', b.date,
                          'time', to_char(b.time, 'HH24:MI'), 'note', left(b.barber_note, 200))) end) order by q.id), '[]')
       from public.push_queue q left join public.bookings b on b.id = q.booking_id
-      where q.id = any (v_ids) and (q.endpoint is not null or b.status =
+      where q.id = any (v_ids) and (q.endpoint is not null or
+        (q.kind in ('remind','soon') and b.status in ('approved','moved')) or b.status =
         case q.kind when 'new' then 'pending' when 'cancel' then 'cancelled' when 'declined' then 'rejected' else q.kind end)));
 end $$;
 
@@ -819,7 +926,7 @@ language sql security definer set search_path = '' as $$
 $$;
 
 revoke execute on function
-  public.ario_push_wake(), public.ario_push_booking(), public.ario_push_change(), public.barber_push_key(),
+  public.ario_push_wake(), public.ario_push_booking(), public.ario_push_change(), public.ario_remind(), public.barber_push_key(),
   public.barber_push_on(text, text, text), public.barber_push_off(text), public.barber_push_test(text),
   public.push_key(), public.customer_push_on(text, text, text), public.customer_push_off(text), public.customer_push_has(text),
   public.ario_push_keys(text, jsonb), public.ario_push_take(int), public.ario_push_finish(bigint[], text[])
@@ -837,7 +944,7 @@ to service_role;
 do $$
 declare t text;
 begin
-  foreach t in array array['bookings','claims','blocks','customers'] loop
+  foreach t in array array['bookings','claims','blocks','customers','work_hours','services'] loop
     if not exists (select 1 from pg_publication_tables
                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);

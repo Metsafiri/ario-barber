@@ -67,10 +67,12 @@ function allReviews(){
 }
 const STAR = `<span class="bb-tag club">★ باشگاه</span>`;
 
+// the price it was booked at; older bookings: today's price
+const PRICE = b => Number.isFinite(b.price) ? b.price : b.s.price;
 const overlaps = (b,keys=b.keys) => B.filter(x=>x.id!==b.id && ACTIVE.includes(x.st) && x.keys.some(k=>keys.includes(k)));
 
 function freeFor(b, date, extra=new Set()){
-  const h=HOURS[parseD(date).getDay()]; if(!h) return [];
+  const h=A.hoursOn(date); if(!h) return [];
   const today=dstr(new Date())===date, out=[];
   for(let m=h[0]*60; m+b.s.min<=h[1]*60; m+=STEP){
     if(today && m+(b.id?0:STEP-1)<nowM()) continue; // a walk-in may start in the current half hour
@@ -129,7 +131,7 @@ function addBooking(){
   if(!cu && phone && !/^\+?\d{10,14}$/.test(phone)){ $("ad-err").textContent="شمارهٔ تلفن کامل نیست؛ با کد وارد کنید یا خالی بگذارید."; $("ad-phone").focus(); return; }
   if(!freeFor({id:null,s},f.date).includes(f.time)){ f.time=null; render(); toast("این زمان همین الان پر شد؛ زمان دیگری انتخاب کنید.", true); return; }
   const name=cu?cu.name:f.name.trim(), id="m"+Date.now().toString(36)+Math.random().toString(36).slice(2,7), keys=slotKeys(f.date,f.time,s.min);
-  const it={id,service:s.id,rank:s.rank,date:f.date,time:f.time,origDate:f.date,origTime:f.time,slots:keys,status:"pending",created:Date.now(),note:f.note.trim(),address:s.home?f.address.trim():"",addrNote:"",drinks:[],drinkOther:"",byBarber:true};
+  const it={id,service:s.id,rank:s.rank,date:f.date,time:f.time,origDate:f.date,origTime:f.time,slots:keys,status:"pending",created:Date.now(),note:f.note.trim(),address:s.home?f.address.trim():"",addrNote:"",drinks:[],drinkOther:"",byBarber:true,price:s.price};
   return run(async()=>{
     if(API) await API.add(it,name,phone,cu?.id);
     else {
@@ -291,7 +293,7 @@ async function exportCust(){
 
 const toggleBlock = (date,slot) => run(async()=>{ if(API) return API.block([slot],!blocks.has(slot)); blocks.has(slot) ? await db.doc("blocks/"+slot).delete() : await db.doc("blocks/"+slot).set({slot,date}); });
 const blockDay = (date,on) => run(async()=>{
-  const h=HOURS[parseD(date).getDay()]; if(!h) return;
+  const h=A.hoursOn(date); if(!h) return;
   if(API){ const ks=[]; for(let m=h[0]*60; m<h[1]*60; m+=STEP) ks.push(A.key(date,toT(m))); return API.block(ks,on); }
   for(let m=h[0]*60; m<h[1]*60; m+=STEP){
     const k=A.key(date,toT(m));
@@ -328,7 +330,7 @@ function toast(t,err){ let e=$("bb-toast"); if(!e){ e=document.createElement("di
 function detail(b){
   const dr=[...(b.drinks||[]),b.drinkOther].filter(Boolean).join("، ");
   return `<div class="bb-who"><b>${esc(b.name)}</b>${custOf(b)?.club?" "+STAR:""}${b.phone?` · <a href="tel:${esc(b.phone)}" dir="ltr">${esc(fa(b.phone))}</a>`:""}${b.byBarber?` <span class="bb-st">تلفنی</span>`:""}</div>
-   <div class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · ${money(b.s.price)}</div>
+   <div class="bb-meta">${esc(b.s.name)} · ${fa(b.s.min)} دقیقه · ${money(PRICE(b))}</div>
    ${b.address?`<div class="bb-meta">آدرس: ${esc(b.address)}${b.addrNote?"، "+esc(b.addrNote):""}</div>`:""}
    ${dr?`<div class="bb-meta">پذیرایی: ${esc(dr)}</div>`:""}
    ${b.note?`<div class="bb-note">«${esc(b.note)}»</div>`:""}`;
@@ -355,14 +357,14 @@ function pReq(){
 }
 
 function dayChips(sel,attr){
-  return `<div class="bb-days">${WEEK().map(d=>{const n=B.filter(b=>b.date===d&&CONF.includes(b.st)).length;return `<button class="bb-day" ${attr}="${d}" aria-pressed="${sel===d}"><b>${esc(dayLabel(d))}</b><small>${jd(d,{day:"numeric",month:"short"})}</small><small>${HOURS[parseD(d).getDay()]?(n?fa(n)+" نوبت":"خالی"):"تعطیل"}</small></button>`}).join("")}</div>`;
+  return `<div class="bb-days">${WEEK().map(d=>{const n=B.filter(b=>b.date===d&&CONF.includes(b.st)).length;return `<button class="bb-day" ${attr}="${d}" aria-pressed="${sel===d}"><b>${esc(dayLabel(d))}</b><small>${jd(d,{day:"numeric",month:"short"})}</small><small>${A.hoursOn(d)?(n?fa(n)+" نوبت":"خالی"):"تعطیل"}</small></button>`}).join("")}</div>`;
 }
 
 function pDay(){
   const d=V.day;
   const list=B.filter(b=>b.date===d && [...CONF,"done","pending","cancelled"].includes(b.st)).sort((a,b)=>a.time.localeCompare(b.time));
   const conf=list.filter(b=>CONF.includes(b.st)||b.st==="done"); // cancelled ones are listed but not counted
-  const rev=conf.reduce((n,b)=>n+b.s.price,0);
+  const rev=conf.reduce((n,b)=>n+PRICE(b),0);
   const drinks={}; conf.forEach(b=>[...(b.drinks||[]),b.drinkOther].filter(Boolean).forEach(x=>drinks[x]=(drinks[x]||0)+1));
   const dk=Object.entries(drinks);
   return dayChips(d,"data-day")+`
@@ -379,10 +381,52 @@ function pDay(){
       </div></article>`).join(""):`<p class="bb-empty">برای ${esc(longDate(d))} نوبتی ثبت نشده است.</p>`}`;
 }
 
+const HM = m => m>=1440?"۲۴:۰۰":fa(toT(m));
+const opts = (from,to,sel) => { let o=""; for(let m=from; m<=to; m+=STEP) o+=`<option value="${m}"${m===sel?" selected":""}>${HM(m)}</option>`; return o; };
+function pHours(d){
+  const h=A.hoursOn(d), set=A.daySet(d), f=V.hf?.date===d?V.hf:{date:d,open:h?h[0]*60:600,close:h?h[1]*60:1260};
+  V.hf=f;
+  const out=B.filter(b=>b.date===d && ACTIVE.includes(b.st) && (toMin(b.time)<f.open || toMin(b.time)+b.s.min>f.close));
+  const now=h?`${HM(h[0]*60)} تا ${HM(h[1]*60)}`:"تعطیل";
+  return `<section class="bb-hours"><h3 class="bb-sec">ساعات کاری ${esc(longDate(d))}</h3>
+   <p class="bb-meta">الان: <b>${now}</b> ${set?"(تنظیم شما)":"(ساعات همیشگی)"}. مشتریان فقط در این ساعت‌ها می‌توانند رزرو کنند.</p>
+   <div class="bb-hrow"><label>از <select id="hr-open">${opts(0,1410,f.open)}</select></label><label>تا <select id="hr-close">${opts(30,1440,f.close)}</select></label></div>
+   ${f.open>=f.close?`<p class="bb-warn">ساعت پایان باید بعد از ساعت شروع باشد.</p>`:""}
+   ${out.length&&f.open<f.close?`<p class="bb-warn">${fa(out.length)} نوبت بیرون از این ساعت‌هاست (${out.map(b=>esc(b.name)+" "+fa(b.time)).join("، ")}). لغو نمی‌شوند؛ اگر لازم است جابه‌جا کنید.</p>`:""}
+   <div class="bb-act"><button class="bb-b ok" data-hset="1" ${f.open<f.close?"":"disabled"}>ذخیره برای این روز</button><button class="bb-b" data-hset="all" ${f.open<f.close?"":"disabled"}>همین ساعت برای امروز تا ${fa(A.DAYS-1)} روز بعد</button>
+   <button class="bb-b no" data-hclosed="1">تعطیل این روز</button>${set?`<button class="bb-b" data-husual="1">برگشت به ساعات همیشگی</button>`:""}</div></section>`;
+}
+function pPrices(){
+  const pr=V.pr||(V.pr={});
+  const changed=SERVICES.filter(x=>pr[x.id]!=null && pr[x.id]!==x.price);
+  return `<section class="bb-prices"><h3 class="bb-sec">قیمت خدمات</h3>
+   <p class="bb-meta">به تومان. قیمت تازه از همین حالا برای رزروهای جدید است؛ نوبت‌های ثبت‌شده با قیمت قبلی می‌مانند.</p>
+   ${SERVICES.map(x=>{ const v=pr[x.id]??x.price; return `<label class="bb-prow"><span><b>${esc(x.name)}</b><small>${fa(x.min)} دقیقه${v!==x.price?" · الان "+money(x.price):""}</small></span>
+     <input id="pr-${x.id}" data-pr="${x.id}" inputmode="numeric" autocomplete="off" dir="ltr" value="${fa(Number(v).toLocaleString("en-US")).replace(/,/g,"٬")}"></label>`; }).join("")}
+   <p class="err" id="pr-err" role="alert"></p>
+   <div class="bb-act"><button class="bb-b ok" data-prsave="1" ${changed.length?"":"disabled"}>ذخیرهٔ ${changed.length?fa(changed.length)+" قیمت":"قیمت‌ها"}</button>${changed.length?`<button class="bb-b" data-prundo="1">انصراف</button>`:""}</div></section>`;
+}
+const readPrice = v => { const n=en(String(v)).replace(/[^\d]/g,""); return n===""?null:Number(n); };
+const saveHours = (dates,open,close,closed) => run(async()=>{
+  for(const d of dates){
+    if(API) await API.setHours(d,open,close,closed);
+    else if(closed) await db.doc("hours/"+d).set({open:null,close:null});
+    else if(open==null) await db.doc("hours/"+d).delete();
+    else await db.doc("hours/"+d).set({open,close});
+  }
+  V.hf=null;
+  return {msg:closed?"این روز تعطیل شد.":open==null?"ساعات همیشگی برگشت.":"ساعات کاری ذخیره شد"+(dates.length>1?" ("+fa(dates.length)+" روز)":"")+"."};
+});
+const savePrices = () => run(async()=>{
+  const ch=SERVICES.filter(x=>V.pr?.[x.id]!=null && V.pr[x.id]!==x.price);
+  for(const x of ch){ if(API) await API.setPrice(x.id,V.pr[x.id]); else await db.doc("prices/"+x.id).set({price:V.pr[x.id]}); }
+  V.pr={};
+  return {msg:fa(ch.length)+" قیمت ذخیره شد."};
+});
 function pAvail(){
-  const d=V.day, h=HOURS[parseD(d).getDay()];
+  const d=V.day, h=A.hoursOn(d);
   let grid="";
-  if(!h) grid=`<p class="bb-empty">این روز تعطیل است. ساعت‌های کاری را در config.js تغییر دهید.</p>`;
+  if(!h) grid=`<p class="bb-empty">این روز تعطیل است. برای باز کردن، ساعت‌ها را بالا انتخاب و ذخیره کنید.</p>`;
   else{
     const cells=[];
     for(let m=h[0]*60; m<h[1]*60; m+=STEP){
@@ -393,9 +437,9 @@ function pAvail(){
     }
     grid=`<div class="bb-grid">${cells.join("")}</div>`;
   }
-  return dayChips(d,"data-day")+`<p class="bb-lead">روی زمان‌های آزاد بزنید تا برای مشتری بسته شوند (مثلاً استراحت یا کار شخصی). دوباره بزنید تا باز شوند.</p>
+  return dayChips(d,"data-day")+pHours(d)+`<h3 class="bb-sec">بستن زمان‌های خاص</h3><p class="bb-lead">روی زمان‌های آزاد بزنید تا برای مشتری بسته شوند (مثلاً استراحت یا کار شخصی). دوباره بزنید تا باز شوند.</p>
    ${h?`<div class="bb-act" style="margin-bottom:12px"><button class="bb-b no" data-bday="1">بستن کل روز</button><button class="bb-b" data-bday="0">باز کردن کل روز</button></div>`:""}${grid}
-   <p class="bb-lead" style="margin-top:14px"><span class="bb-key bk"></span> رزرو شده <span class="bb-key pd"></span> در انتظار <span class="bb-key bl"></span> بسته</p>`;
+   <p class="bb-lead" style="margin-top:14px"><span class="bb-key bk"></span> رزرو شده <span class="bb-key pd"></span> در انتظار <span class="bb-key bl"></span> بسته</p>`+pPrices();
 }
 
 function pCust(){
@@ -530,13 +574,13 @@ function render(){
   else if(!owner) main=`<p class="bb-empty">این پنل فقط برای آرایشگر (صاحب برنامه) باز می‌شود.</p>`;
   else main = (["av","cu"].includes(V.tab)?"":`<button class="bb-b ok bb-add" data-add="1">+ ثبت نوبت تلفنی</button>`)+(V.tab==="req"?pPush()+pReq():V.tab==="day"?pDay():V.tab==="cu"?pCust():pAvail());
   app.innerHTML=`<header class="bb-top"><div class="bb-in"><div class="brand"><img src="../icons/logo-face.svg" alt="">پنل آرایشگر</div>
-     <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+b.s.price,0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
+     <div class="bb-sum"><span>امروز: <b>${fa(tc.length)}</b> نوبت</span><span>درآمد: <b>${money(tc.reduce((n,b)=>n+PRICE(b),0))}</b></span>${window.ARIO_LOGIN?`<button class="bb-out" data-out="1">خروج</button>`:""}</div></div></header>
    <main class="bb-main">${main}</main>
    <nav class="bb-nav"><div class="bb-in">
      <button data-tab="req" aria-current="${V.tab==="req"}">درخواست‌ها${pendN?`<span class="bb-badge">${fa(pendN)}</span>`:""}</button>
      <button data-tab="day" aria-current="${V.tab==="day"}">برنامهٔ روز</button>
      <button data-tab="cu" aria-current="${V.tab==="cu"}">مشتریان</button>
-     <button data-tab="av" aria-current="${V.tab==="av"}">ساعات کاری</button></div></nav>
+     <button data-tab="av" aria-current="${V.tab==="av"}">ساعات و قیمت</button></div></nav>
    ${pSheet()}`;
   scrollTo(0,y); const sh=document.querySelector(".bb-sheet"); if(sh) sh.scrollTop=sy;
 }
@@ -560,6 +604,11 @@ document.addEventListener("click",e=>{
   else if(d.copy) copyClub();
   else if(d.cstar){ const [id,n]=d.cstar.split("|"); rateCust(person(id),+n); }
   else if(d.sort){ V.sort=d.sort; render(); }
+  else if(d.hset){ const f=V.hf, dates=d.hset==="all"?Array.from({length:A.DAYS},(_,i)=>{ const x=new Date(); x.setDate(x.getDate()+i); return dstr(x); }):[V.day]; if(f&&f.open<f.close) saveHours(dates,f.open,f.close,false); }
+  else if(d.hclosed){ saveHours([V.day],null,null,true); }
+  else if(d.husual){ saveHours([V.day],null,null,false); }
+  else if(d.prsave){ savePrices(); }
+  else if(d.prundo){ V.pr={}; render(); }
   else if(d.allrev){ V.allRev=!V.allRev; render(); }
   else if(d.export) exportCust();
   else if(d.imp){ sheet={kind:"imp",rows:[],text:"",club:false}; render(); }
@@ -592,8 +641,13 @@ document.addEventListener("input",e=>{ if(e.target.id==="sh-note"&&sheet) sheet.
   if(k&&sheet?.kind==="add"){ sheet[k]=e.target.value; $("ad-err").textContent=""; $("sh-go").disabled=!addReady(sheet); const pk=$("ad-pick"); if(pk&&["name","phone"].includes(k)) pk.innerHTML=pickList(sheet); }
   const ck={"cu-name":"name","cu-phone":"phone"}[e.target.id]; if(ck&&sheet?.kind==="cust"){ sheet[ck]=e.target.value; $("cu-err").textContent=""; }
   if(e.target.id==="cu-q"){ V.q=e.target.value; $("cu-list").innerHTML=cuList(); }
+  if(e.target.dataset?.pr){ V.pr=V.pr||{}; const n=readPrice(e.target.value), id=e.target.dataset.pr;
+    if(n==null||n>1e9) delete V.pr[id]; else V.pr[id]=n;
+    const k=SERVICES.filter(x=>V.pr[x.id]!=null&&V.pr[x.id]!==x.price).length, b=document.querySelector("[data-prsave]");
+    if(b){ b.disabled=!k; b.textContent="ذخیرهٔ "+(k?fa(k)+" قیمت":"قیمت‌ها"); } }
   if(e.target.id==="imp-text"&&sheet?.kind==="imp"){ sheet.text=e.target.value; document.querySelector("[data-imptext]").disabled=!sheet.text.trim(); } });
-document.addEventListener("change",e=>{ if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } if(e.target.id==="cu-club"&&sheet) sheet.club=e.target.checked;
+document.addEventListener("change",e=>{ if(["hr-open","hr-close"].includes(e.target.id)&&V.hf){ V.hf[e.target.id==="hr-open"?"open":"close"]=+e.target.value; render(); return; }
+  if(e.target.id==="ad-svc"&&sheet){ sheet.svc=e.target.value; sheet.time=null; render(); } if(e.target.id==="cu-club"&&sheet) sheet.club=e.target.checked;
   if(e.target.id==="imp-club"&&sheet) sheet.club=e.target.checked;
   if(e.target.id==="imp-file"){ readFile(e.target.files[0]).catch(()=>toast("فایل خوانده نشد.",true)); }
   if(e.target.dataset?.ix&&sheet?.kind==="imp"){ const r=sheet.rows[+e.target.dataset.ix]; if(r) r.on=e.target.checked; const go=$("sh-go"), n=sheet.rows.filter(x=>x.on&&x.st!=="bad").length; go.disabled=!n; go.textContent="افزودن "+fa(n)+" نفر"; } });
@@ -603,7 +657,7 @@ addEventListener("claude:export",e=>e.detail.setRows("#app",B.filter(b=>b.st!=="
 /* ---------- data ---------- */
 let rt=0; const later=()=>{ clearTimeout(rt); rt=setTimeout(()=>{ rebuild(); const a=document.activeElement;
   if(a?.id==="cu-q"){ const l=$("cu-list"); if(l) l.innerHTML=cuList(); } // keep typing in the search box
-  else if(!a?.matches?.(".bb-sheet input,.bb-sheet textarea,.bb-sheet select")) render(); },60); };
+  else if(!a?.matches?.(".bb-sheet input,.bb-sheet textarea,.bb-sheet select,.bb-prices input,.bb-hours select")) render(); },60); };
 async function connect(){
   const timer=setTimeout(()=>{ if(conn==="connecting"){ toast("اتصال کند است…"); } },10000);
   try{
@@ -617,6 +671,8 @@ async function connect(){
     db.collection("taken").onSnapshot(s=>{ const m=new Map(),bb=new Map(); for(const x of s.docs){ const v=x.data(); if(!v.slot) continue; (m.get(v.slot)||m.set(v.slot,[]).get(v.slot)).push(v); (bb.get(v.bid)||bb.set(v.bid,[]).get(v.bid)).push(v); } claims=m; byBid=bb; later(); },()=>{});
     db.collection("blocks").onSnapshot(s=>{ blocks=new Set(s.docs.map(x=>x.data().slot||x.id)); later(); },()=>{});
     db.collection("customers").onSnapshot(s=>{ people=s.docs.map(x=>({...x.data(),id:x.id})).filter(c=>typeof c.name==="string"); later(); },()=>{ peopleOk=false; later(); });
+    db.collection("hours").onSnapshot(s=>{ const m={}; for(const x of s.docs){ const v=x.data(); m[x.id]=v.open==null?null:[v.open/60,v.close/60]; } A.setDayHours(m); later(); },()=>{});
+    db.collection("prices").onSnapshot(s=>{ const m={}; for(const x of s.docs) m[x.id]=Number(x.data().price); A.setPrices(m); later(); },()=>{});
     db.collection("reviews").onSnapshot(s=>{ reviews=new Map(s.docs.map(x=>[x.id,x.data()])); later(); },()=>{});
     db.collection("scores").onSnapshot(s=>{ tscores=new Map(s.docs.map(x=>[x.id,x.data().stars])); later(); },()=>{});
     db.doc("meta/customers").onSnapshot(s=>{ peopleOk=!s.exists||!!s.data()?.ok; later(); },()=>{});

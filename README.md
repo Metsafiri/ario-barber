@@ -39,7 +39,8 @@ If you set up Supabase before this was added, run `supabase.sql` again. It keeps
 ### Notifications
 Shown even when the app is closed:
 - **Barber:** each new customer booking, and each booking a customer cancels.
-- **Customer:** the barber confirmed, moved, declined or cancelled their booking (with the barber's message), and a "rate your visit" reminder when it is marked done. The customer turns this on with **روشن کردن اعلان** after booking or in «نوبت‌های من».
+- **Customer:** the barber confirmed, moved, declined or cancelled their booking (with the barber's message), and a "rate your visit" reminder when it is marked done.
+- **Reminders:** the customer 1 hour before a confirmed booking, the barber 30 minutes before (bookings the barber added included). They are sent by a job that `supabase.sql` schedules every minute with Supabase's pg_cron; if pg_cron cannot be turned on, everything else still works and the file's last line says so. The customer turns this on with **روشن کردن اعلان** after booking or in «نوبت‌های من».
 
 1. Run `supabase.sql` (again, if you set up before this was added). For another Supabase project, first change the address and public key in its `push_config` lines.
 2. **Edge Functions → Deploy a new function → Via Editor**. Name it `notify`, replace the sample with everything from `supabase/functions/notify/index.ts`, then **Deploy function**. There are no keys to enter.
@@ -82,8 +83,13 @@ In shared mode this needs the latest `supabase.sql` (run it again; it keeps all 
 - **Ratings:** when the barber marks a booking «انجام شد», the customer can give it 1 to 5 stars and a short comment (for 30 days), from the home screen or «نوبت‌های من». The barber sees the average and the comments in the Customers tab, and each rating in the day view.
 - **Customer score (0 to 100), barber only:** how often they come (40 points, full at 10 visits), how rarely they cancel (30 points; a declined booking does not count against them), and the barber's own 1 to 5 stars for the customer (30 points; 3 stars' worth until given). The barber gives stars on the customer's card or on a finished booking; customers never see them. The list can be sorted by score, and the CSV export includes it.
 
-## Change services, prices or hours
-Edit `config.js` (`SERVICES`, `HOURS`, `DRINKS`). In shared mode, if you add a service or change its duration or `vip`, make the same change in the list at the top of `supabase.sql` and run it again. Otherwise the database refuses bookings for that service.
+## Working hours and prices
+In the barber panel, tab **ساعات و قیمت**:
+- **Hours:** pick a day, choose opening and closing time (any half hour, up to midnight) and save it, or apply the same hours to today and the next 3 days (the days customers can book). A day can be closed, or set back to the usual hours. Days not set use `HOURS` in `config.js`. Bookings already made are kept; the panel lists any that fall outside new hours. The database refuses customer bookings outside the day's hours.
+- **Prices:** type a new price and save. New bookings use it; bookings already made keep their price, and the day's income uses those.
+
+## Change services, durations or usual hours
+Edit `config.js` (`SERVICES`, `HOURS`, `DRINKS`). Its prices are only the starting prices. In shared mode, if you add a service or change its duration or `vip`, make the same change in the list at the top of `supabase.sql` and run it again. Otherwise the database refuses bookings for that service.
 
 ## Files
 `index.html` customer app · `barber/index.html` barber app · `customer.js`, `barber.js` app logic · `config.js` settings · `store.js` storage and sign-in · `supabase.sql` database and its rules · `supabase/functions/notify/` sends notifications · `sw.js` offline support · `app.css` styles · `icons/`

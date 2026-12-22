@@ -229,3 +229,12 @@ input[type=tel]{direction:ltr;text-align:right}
 .rate-home{display:grid;gap:4px}
 .rate-home .stars{justify-content:center}
 .bb-st.cancelled{background:var(--red);color:#fff}
+/* working hours and prices (barber) */
+.bb-hours,.bb-prices{border:2px solid var(--line);border-radius:14px;padding:12px 14px;margin:12px 0}
+.bb-hours .bb-sec,.bb-prices .bb-sec{margin-top:0}
+.bb-hrow{display:flex;gap:12px;flex-wrap:wrap;margin:8px 0}
+.bb-hrow label{display:flex;align-items:center;gap:8px;font-weight:700}
+.bb-hrow select{min-height:44px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;padding:0 10px}
+.bb-prow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.bb-prow span{display:grid;line-height:1.4}.bb-prow small{color:var(--mut);font-size:12px}
+.bb-prow input{width:150px;min-height:44px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;padding:0 10px;text-align:left}

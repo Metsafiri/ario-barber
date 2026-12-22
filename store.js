@@ -46,16 +46,16 @@ window.ARIO_BACKEND = {
     const toItem = r => { const date=r.orig_date, time=r.orig_time.slice(0,5), s=window.ARIO.svc(r.service);
       return { id:r.id, service:r.service, rank:s?.rank||(r.vip?1:9), date, time, origDate:date, origTime:time, slots:[],
         status:r.status==="cancelled"?"cancelled":"pending", created:Date.parse(r.created_at), note:r.note, address:r.address, addrNote:r.addr_note, drinks:r.drinks, drinkOther:r.drink_other, byBarber:!!r.by_barber, cid:r.customer_id||null,
-        rating:r.rating||null, ratingNote:r.rating_note||"" }; };
+        rating:r.rating||null, ratingNote:r.rating_note||"", price:r.price??null }; };
     const toCust = r => ({ name:r.name, phone:r.phone||"", club:!!r.club, since:r.club_since?Date.parse(r.club_since):null, uid:r.user_id||null, created:Date.parse(r.created_at) });
     // The customers table may not exist yet (supabase.sql not run again): then everything works as before, without it.
     const soft = p => p.then(r => r.error ? null : r.data, () => null);
     const list = x => Array.isArray(x) ? x : x ? [x] : []; // a list of rows, whatever arrived
 
-    let turn = 0, hasPeople = false;
+    let turn = 0, hasPeople = false, hasHours = false;
     const pull = async () => {
       const mine = ++turn, today = day(new Date());
-      const [books, claims, blocks, people, stats, reviews] = await Promise.all([
+      const [books, claims, blocks, people, stats, reviews, hours, prices] = await Promise.all([
         barber ? all(() => sb.from("bookings").select("*").gte("date",today).order("date").order("id"))
                : sb.from("bookings").select("*").order("created_at",{ascending:false}).limit(50).then(must),
         all(() => sb.from("claims").select("slot,vip,date,booking_id").gte("date",today).order("slot").order("vip")),
@@ -63,7 +63,10 @@ window.ARIO_BACKEND = {
         barber ? all(() => sb.from("customers").select("*").order("created_at").order("id")).catch(() => null)
                : soft(sb.from("customers").select("*").eq("user_id", uid)),
         barber ? soft(sb.rpc("barber_customer_stats")) : null,
-        barber ? soft(sb.rpc("barber_reviews")) : null
+        barber ? soft(sb.rpc("barber_reviews")) : null,
+        // the barber's hours and prices; before supabase.sql is run again these are missing, and config.js is used
+        all(() => sb.from("work_hours").select("*").gte("date", today).order("date")).catch(() => null),
+        all(() => sb.from("services").select("id,price").order("id")).catch(() => null)
       ]);
       if (mine !== turn) return; // a newer read is on its way
       cache.clear();
@@ -72,7 +75,7 @@ window.ARIO_BACKEND = {
       for (const r of books) if (!["pending","cancelled"].includes(r.status)) cache.set("decisions/"+r.id, { status:r.status, date:r.date, time:r.time.slice(0,5), note:r.barber_note });
       for (const c of claims) cache.set("taken/"+c.slot+"_"+c.booking_id, { slot:c.slot, date:c.date, rank:c.vip?1:9, bid:c.booking_id });
       for (const b of blocks) cache.set("blocks/"+b.slot, b);
-      hasPeople = !!people;
+      hasPeople = !!people; hasHours = hours !== null && prices !== null;
       cache.set("meta/customers", { ok: hasPeople });
       if (people) {
         const st = new Map(list(stats).map(x => [x.customer_id, x]));
@@ -81,6 +84,8 @@ window.ARIO_BACKEND = {
           cache.set("customers/"+(barber ? r.id : uid), { ...toCust(r), ...(barber ? { visits:x.visits||0, last:x.last_visit||null, cancels:x.cancels||0,
             rated:x.rated||0, stars:x.stars==null?null:Number(x.stars), bstars:x.barber_stars||null } : {}) }); }
       }
+      for (const h of list(hours)) cache.set("hours/"+h.date, { open:h.open_min, close:h.close_min });
+      for (const p of list(prices)) if (p.price != null) cache.set("prices/"+p.id, { price:p.price });
       for (const r of list(reviews)) cache.set("reviews/"+r.booking_id, { cid:r.customer_id, name:r.name, service:r.service, date:r.date, rating:r.rating, note:r.note, at:Date.parse(r.rated_at) });
       notify();
     };
@@ -97,7 +102,8 @@ window.ARIO_BACKEND = {
       await pull();
       // live updates, and a catch-up read after the phone wakes or reconnects
       const ch = sb.channel("ario");
-      for (const table of hasPeople ? ["bookings","claims","blocks","customers"] : ["bookings","claims","blocks"]) ch.on("postgres_changes", {event:"*", schema:"public", table}, soon);
+      const tables = ["bookings","claims","blocks"].concat(hasPeople ? ["customers"] : [], hasHours ? ["work_hours","services"] : []);
+      for (const table of tables) ch.on("postgres_changes", {event:"*", schema:"public", table}, soon);
       ch.subscribe(s => { if (s === "SUBSCRIBED") soon(); });
       document.addEventListener("visibilitychange", () => { if(!document.hidden) soon(); });
       addEventListener("online", soon);
@@ -183,6 +189,8 @@ window.ARIO_BACKEND = {
       cancel: id => call("cancel_booking", { p_id:id }),
       rate: (id, stars, note) => call("rate_booking", { p_id:id, p_stars:stars, p_note:note||"" }),
       rateCustomer: (id, stars) => call("barber_rate_customer", { p_id:id, p_stars:stars }),
+      setHours: (date, open, close, closed) => call("barber_set_hours", { p_date:date, p_open:open, p_close:close, p_closed:!!closed }),
+      setPrice: (id, price) => call("barber_set_price", { p_service:id, p_price:price }),
       add: (it, name, phone, cid) => call("barber_book", { p_service:it.service, p_minutes:window.ARIO.svc(it.service).min, p_date:it.date, p_time:it.time, p_name:name, p_phone:phone, p_address:it.address, p_note:it.note, ...(cid?{ p_customer:cid }:{}) }),
       profile: (name, phone) => call("customer_profile", { p_name:name, p_phone:phone }),
       saveCustomer: (id, name, phone, club) => call("barber_save_customer", { p_id:id||null, p_name:name, p_phone:phone, p_club:club }),

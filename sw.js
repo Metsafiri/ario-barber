@@ -1,6 +1,6 @@
 // Offline support: always try the network first so updates arrive, fall back to the saved copy when offline or when the host fails.
 self.window = self; importScripts("config.js"); // service names and Persian dates, for notifications
-const C = "ario-v9";
+const C = "ario-v10";
 const SHELL = ["./","index.html","barber/","barber/index.html","app.css","store.js","config.js","customer.js","barber.js","manifest.json","barber/manifest.json","icons/logo.svg","icons/logo-tools.svg","icons/logo-ring.svg","icons/logo-face.svg","icons/logo-banner.svg","icons/barber-192.png","icons/customer-192.png","icons/badge.png"];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // Save every file before taking over. If one keeps failing, the update is dropped and the previous version stays in use.
@@ -32,7 +32,7 @@ self.addEventListener("push", e => {
     const A = self.ARIO, m = e.data.json(), b = m.booking;
     const when = b ? (A.svc(b.service)?.name || b.service) + " · " + A.jd(b.date, {weekday:"long", day:"numeric", month:"long"}) + " ساعت " + A.fa(b.time) : "";
     const note = b?.note ? "\nپیام آرایشگر: " + b.note : "";
-    if (m.test) { title = "اعلان‌ها روشن است"; body = "نوبت‌های جدید و لغوها همین‌طور به شما خبر داده می‌شوند."; tag = "ario-test"; }
+    if (m.test) { title = "اعلان‌ها روشن است"; body = "نوبت‌های جدید، لغوها و یادآوری ۳۰ دقیقه قبل از هر نوبت همین‌طور به شما خبر داده می‌شوند."; tag = "ario-test"; }
     else if (b) {
       tag = b.id + "-" + (m.kind || "new"); to = m.for || "barber";
       const T = {
@@ -42,6 +42,8 @@ self.addEventListener("push", e => {
         moved: ["زمان نوبت شما تغییر کرد", "زمان جدید: " + when + note],
         declined: ["درخواست نوبت شما پذیرفته نشد", when + note],
         rejected: ["آرایشگر نوبت شما را لغو کرد", when + note],
+        remind: ["یادآوری: نوبت شما ساعت " + A.fa(b.time), (A.svc(b.service)?.name || b.service) + " · حدود یک ساعت دیگر. منتظرتان هستیم!"],
+        soon: ["۳۰ دقیقه دیگر: " + b.name, when],
         done: ["ممنون که آمدید!", "به «" + (A.svc(b.service)?.name || b.service) + "» از ۱ تا ۵ ستاره امتیاز بدهید."]
       }[m.kind || "new"];
       if (T) [title, body] = T;

@@ -1,5 +1,5 @@
 // Shared settings for the customer app and the barber panel.
-// Sample prices (toman), durations and hours — change them here.
+// Durations, and the starting prices (toman) and usual hours. The barber changes prices and each day's hours in the panel.
 // Shared mode: a new service, or a changed min or vip, must also go in supabase.sql (see README.md).
 window.ARIO = (() => {
   const SERVICES = [
@@ -13,8 +13,16 @@ window.ARIO = (() => {
     {id:"kids",   name:"اصلاح کودک",        desc:"کوتاهی مو برای کودکان زیر ۱۲ سال",           min:30,  price:300000}
   ].map((s,i)=>({...s,rank:i+1}));
 
-  // JS day number -> [open hour, close hour]. 6 = شنبه ... 5 = جمعه
+  // Usual hours, for days the barber has not set. JS day number -> [open hour, close hour]. 6 = شنبه ... 5 = جمعه
   const HOURS = {6:[10,21],0:[10,21],1:[10,21],2:[10,21],3:[10,21],4:[10,21],5:[10,14]};
+  // The barber's hours for particular days: date -> [open hour, close hour] (halves allowed, up to 24), or null for closed.
+  let DAY = {};
+  const hoursOn = date => Object.hasOwn(DAY, date) ? DAY[date] : (HOURS[new Date(date+"T00:00").getDay()] || null);
+  const daySet = date => Object.hasOwn(DAY, date);
+  const setDayHours = m => { DAY = m || {}; };
+  // The barber's prices: id -> toman. Unknown ids are ignored.
+  const BASE = {}; // the starting prices, for "back to the starting price"
+  const setPrices = m => { for (const s of SERVICES) { if (!(s.id in BASE)) BASE[s.id] = s.price; const p = m?.[s.id]; s.price = Number.isFinite(p) && p >= 0 ? p : BASE[s.id]; } };
   const STEP = 30, DAYS = 4, LEAD = 30;
 
   const DRINKS = ["چای","قهوه ترک","اسپرسو","لاته","کاپوچینو","شیک شکلات","شیک وانیل","آب‌میوه طبیعی","دمنوش","آب معدنی"];
@@ -42,5 +50,5 @@ window.ARIO = (() => {
   const okStatus = s => typeof s==="string" && Object.hasOwn(STATUS,s);
   const okItem = it => !!it && okDate(it.date) && okTime(it.time) && (it.drinks==null || Array.isArray(it.drinks));
 
-  return {SERVICES,HOURS,STEP,DAYS,LEAD,DRINKS,STATUS,pad,dstr,parseD,toMin,toT,key,slotKeys,svc,fa,en,money,jd,dayLabel,esc,okDate,okTime,okStatus,okItem};
+  return {SERVICES,HOURS,hoursOn,daySet,setDayHours,setPrices,STEP,DAYS,LEAD,DRINKS,STATUS,pad,dstr,parseD,toMin,toT,key,slotKeys,svc,fa,en,money,jd,dayLabel,esc,okDate,okTime,okStatus,okItem};
 })();
