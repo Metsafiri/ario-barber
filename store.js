@@ -45,22 +45,25 @@ window.ARIO_BACKEND = {
     const all = async build => { const out=[]; for(;;){ const rows=must(await build().range(out.length, out.length+999)); if(!rows.length) return out; out.push(...rows); } };
     const toItem = r => { const date=r.orig_date, time=r.orig_time.slice(0,5), s=window.ARIO.svc(r.service);
       return { id:r.id, service:r.service, rank:s?.rank||(r.vip?1:9), date, time, origDate:date, origTime:time, slots:[],
-        status:r.status==="cancelled"?"cancelled":"pending", created:Date.parse(r.created_at), note:r.note, address:r.address, addrNote:r.addr_note, drinks:r.drinks, drinkOther:r.drink_other, byBarber:!!r.by_barber, cid:r.customer_id||null }; };
+        status:r.status==="cancelled"?"cancelled":"pending", created:Date.parse(r.created_at), note:r.note, address:r.address, addrNote:r.addr_note, drinks:r.drinks, drinkOther:r.drink_other, byBarber:!!r.by_barber, cid:r.customer_id||null,
+        rating:r.rating||null, ratingNote:r.rating_note||"" }; };
     const toCust = r => ({ name:r.name, phone:r.phone||"", club:!!r.club, since:r.club_since?Date.parse(r.club_since):null, uid:r.user_id||null, created:Date.parse(r.created_at) });
     // The customers table may not exist yet (supabase.sql not run again): then everything works as before, without it.
     const soft = p => p.then(r => r.error ? null : r.data, () => null);
+    const list = x => Array.isArray(x) ? x : x ? [x] : []; // a list of rows, whatever arrived
 
     let turn = 0, hasPeople = false;
     const pull = async () => {
       const mine = ++turn, today = day(new Date());
-      const [books, claims, blocks, people, stats] = await Promise.all([
+      const [books, claims, blocks, people, stats, reviews] = await Promise.all([
         barber ? all(() => sb.from("bookings").select("*").gte("date",today).order("date").order("id"))
                : sb.from("bookings").select("*").order("created_at",{ascending:false}).limit(50).then(must),
         all(() => sb.from("claims").select("slot,vip,date,booking_id").gte("date",today).order("slot").order("vip")),
         all(() => sb.from("blocks").select("slot,date").gte("date",today).order("slot")),
         barber ? all(() => sb.from("customers").select("*").order("created_at").order("id")).catch(() => null)
                : soft(sb.from("customers").select("*").eq("user_id", uid)),
-        barber ? soft(sb.rpc("barber_customer_stats")) : null
+        barber ? soft(sb.rpc("barber_customer_stats")) : null,
+        barber ? soft(sb.rpc("barber_reviews")) : null
       ]);
       if (mine !== turn) return; // a newer read is on its way
       cache.clear();
@@ -72,10 +75,13 @@ window.ARIO_BACKEND = {
       hasPeople = !!people;
       cache.set("meta/customers", { ok: hasPeople });
       if (people) {
-        const st = new Map((stats||[]).map(x => [x.customer_id, x]));
+        const st = new Map(list(stats).map(x => [x.customer_id, x]));
         // the customer's own row is kept under their id, as in test mode
-        for (const r of people) cache.set("customers/"+(barber ? r.id : uid), { ...toCust(r), visits:st.get(r.id)?.visits||0, last:st.get(r.id)?.last_visit||null });
+        for (const r of people) { const x = st.get(r.id) || {};
+          cache.set("customers/"+(barber ? r.id : uid), { ...toCust(r), ...(barber ? { visits:x.visits||0, last:x.last_visit||null, cancels:x.cancels||0,
+            rated:x.rated||0, stars:x.stars==null?null:Number(x.stars), bstars:x.barber_stars||null } : {}) }); }
       }
+      for (const r of list(reviews)) cache.set("reviews/"+r.booking_id, { cid:r.customer_id, name:r.name, service:r.service, date:r.date, rating:r.rating, note:r.note, at:Date.parse(r.rated_at) });
       notify();
     };
     let timer = 0;
@@ -107,6 +113,32 @@ window.ARIO_BACKEND = {
     });
     client.catch(()=>{});
 
+    // Notifications, also while the app is closed (see sw.js and supabase/functions/notify).
+    const able = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    const fail = m => { throw new Error(m); };
+    const late = (p, ms, m) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(m)), ms))]);
+    const reg = () => late(navigator.serviceWorker.ready, 15000, "no_worker");
+    const current = async () => (await reg()).pushManager.getSubscription();
+    const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+    const pushState = async tell => {
+      if (!able) return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1) ? "ios" : "none";
+      if (Notification.permission === "denied") return "blocked";
+      const sub = Notification.permission === "granted" && await current();
+      if (!sub) return "off";
+      return (await tell(sub)) === false ? "off" : "on";
+    };
+    const pushOn = async (keyFn, tell) => {
+      if (await Notification.requestPermission() !== "granted") fail("blocked"); // first, while the tap still counts
+      let k = null; for (let i=0; i<8 && !k; i++) { k = must(await keyFn()); if (!k) await new Promise(r=>setTimeout(r,1500)); }
+      if (!k) fail("no_sender");
+      const pm = (await reg()).pushManager;
+      let sub = await pm.getSubscription();
+      if (sub && b64(sub.options.applicationServerKey||[]) !== k) { await sub.unsubscribe(); sub = null; }
+      if (!sub) sub = await late(pm.subscribe({ userVisibleOnly:true, applicationServerKey:k }), 30000, "no_service").catch(() => fail("no_service"));
+      await tell(sub);
+    };
+    const keys = sub => { const j = sub.toJSON(); return { p_endpoint:j.endpoint, p_p256dh:j.keys.p256dh, p_auth:j.keys.auth }; };
+
     if (barber) {
       let opened;
       ready = new Promise((res, rej) => { opened = () => open().then(res, rej); });
@@ -118,33 +150,11 @@ window.ARIO_BACKEND = {
           if (error) { if (error.status === 400) return false; throw error; } return check(); },
         signOut: async () => { await Promise.race([window.ARIO_PUSH.off(), new Promise(r=>setTimeout(r,4000))]).catch(()=>{}); await sb.auth.signOut({scope:"local"}); location.reload(); }
       };
-      // Notifications for new bookings, also while the app is closed (see sw.js and supabase/functions/notify).
-      const able = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-      const fail = m => { throw new Error(m); };
-      const late = (p, ms, m) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(m)), ms))]);
-      const reg = () => late(navigator.serviceWorker.ready, 15000, "no_worker");
-      const current = async () => (await reg()).pushManager.getSubscription();
-      const tell = async sub => { const j = sub.toJSON(); must(await sb.rpc("barber_push_on", { p_endpoint:j.endpoint, p_p256dh:j.keys.p256dh, p_auth:j.keys.auth })); };
-      const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
-      const key = async () => { for (let i=0; i<8; i++) { const k = must(await sb.rpc("barber_push_key")); if (k) return k; await new Promise(r=>setTimeout(r,1500)); } return fail("no_sender"); };
+      const tell = async sub => { must(await sb.rpc("barber_push_on", keys(sub))); };
       window.ARIO_PUSH = {
         // "none" (this browser cannot), "ios" (add to the home screen first), "blocked", "off" or "on"
-        state: async () => {
-          if (!able) return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1) ? "ios" : "none";
-          if (Notification.permission === "denied") return "blocked";
-          const sub = Notification.permission === "granted" && await current();
-          if (!sub) return "off";
-          await tell(sub); // the database may have lost this phone
-          return "on";
-        },
-        on: async () => {
-          if (await Notification.requestPermission() !== "granted") fail("blocked"); // first, while the tap still counts
-          const k = await key(), pm = (await reg()).pushManager;
-          let sub = await pm.getSubscription();
-          if (sub && b64(sub.options.applicationServerKey||[]) !== k) { await sub.unsubscribe(); sub = null; }
-          if (!sub) sub = await late(pm.subscribe({ userVisibleOnly:true, applicationServerKey:k }), 30000, "no_service").catch(() => fail("no_service"));
-          await tell(sub);
-        },
+        state: () => pushState(tell), // also tells the database again: it may have lost this phone
+        on: () => pushOn(() => sb.rpc("barber_push_key"), tell),
         off: async () => { if (!able) return; const sub = await current(); if (!sub) return;
           const { error } = await sb.rpc("barber_push_off", { p_endpoint:sub.endpoint }).then(r=>r, error=>({ error }));
           if (!await sub.unsubscribe() && error) throw error; },
@@ -158,12 +168,21 @@ window.ARIO_BACKEND = {
         uid = session.user.id;
         await open();
       })();
+      // The customer's own notifications: confirmed, moved, declined, cancelled, done.
+      // The phone's subscription is never removed here: on the barber's phone it also brings the barber's notifications.
+      window.ARIO_PUSH = {
+        state: async () => { await ready; return pushState(async sub => must(await sb.rpc("customer_push_has", { p_endpoint:sub.endpoint }))); },
+        on: async () => { await ready; return pushOn(() => sb.rpc("push_key"), async sub => { must(await sb.rpc("customer_push_on", keys(sub))); }); },
+        off: async () => { await ready; const sub = able && await current(); if (sub) must(await sb.rpc("customer_push_off", { p_endpoint:sub.endpoint })); }
+      };
     }
 
     window.ARIO_API = {
       book: (it, name, phone) => call("book", { p_service:it.service, p_minutes:window.ARIO.svc(it.service).min, p_date:it.date, p_time:it.time, p_name:name, p_phone:phone,
         p_address:it.address, p_addr_note:it.addrNote, p_drinks:it.drinks, p_drink_other:it.drinkOther, p_note:it.note }),
       cancel: id => call("cancel_booking", { p_id:id }),
+      rate: (id, stars, note) => call("rate_booking", { p_id:id, p_stars:stars, p_note:note||"" }),
+      rateCustomer: (id, stars) => call("barber_rate_customer", { p_id:id, p_stars:stars }),
       add: (it, name, phone, cid) => call("barber_book", { p_service:it.service, p_minutes:window.ARIO.svc(it.service).min, p_date:it.date, p_time:it.time, p_name:name, p_phone:phone, p_address:it.address, p_note:it.note, ...(cid?{ p_customer:cid }:{}) }),
       profile: (name, phone) => call("customer_profile", { p_name:name, p_phone:phone }),
       saveCustomer: (id, name, phone, club) => call("barber_save_customer", { p_id:id||null, p_name:name, p_phone:phone, p_club:club }),

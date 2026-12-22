@@ -36,8 +36,10 @@ In the barber panel, tap **+ ثبت نوبت تلفنی**, then choose the servi
 
 If you set up Supabase before this was added, run `supabase.sql` again. It keeps existing bookings.
 
-### Notifications for new bookings
-The barber's phone can show a notification for each new customer booking, even when the app is closed.
+### Notifications
+Shown even when the app is closed:
+- **Barber:** each new customer booking, and each booking a customer cancels.
+- **Customer:** the barber confirmed, moved, declined or cancelled their booking (with the barber's message), and a "rate your visit" reminder when it is marked done. The customer turns this on with **روشن کردن اعلان** after booking or in «نوبت‌های من».
 
 1. Run `supabase.sql` (again, if you set up before this was added). For another Supabase project, first change the address and public key in its `push_config` lines.
 2. **Edge Functions → Deploy a new function → Via Editor**. Name it `notify`, replace the sample with everything from `supabase/functions/notify/index.ts`, then **Deploy function**. There are no keys to enter.
@@ -45,7 +47,8 @@ The barber's phone can show a notification for each new customer booking, even w
 
 - **iPhone:** needs iOS 16.4 or newer, and the app must be opened from the Home Screen.
 - **Android:** notifications go through Google Play services, so the phone must be able to reach Google.
-- Bookings the barber adds do not notify. Signing out turns notifications off on that phone.
+- Bookings the barber adds do not notify anyone. Signing out turns the barber's notifications off on that phone.
+- After updating to a version with new kinds of notification, deploy `notify` again from the same file.
 - The message is encrypted for that phone. It holds the customer's name, service and time, which may show on the lock screen.
 
 ### What is protected
@@ -72,6 +75,12 @@ Contacts app, or a CSV such as a Google Contacts export) or paste lines of "name
 already on the list are marked, unreadable rows are skipped, and the barber can tick who to add and put them all in the club.
 **Export:** "خروجی فایل (CSV)" saves the whole list (name, number, club, visits, last visit) for Excel or another CRM.
 In shared mode this needs the latest `supabase.sql` (run it again; it keeps all data).
+
+## Cancelling, ratings and customer scores
+- **Customers** can withdraw a request at any time, and cancel a confirmed booking until 2 hours before it starts (shop time, Asia/Tehran). Closer than that the app says to call the shop. The barber's phone is told.
+- **The barber** cancels or declines with «لغو» / «رد», optionally with a message; the customer's phone is told.
+- **Ratings:** when the barber marks a booking «انجام شد», the customer can give it 1 to 5 stars and a short comment (for 30 days), from the home screen or «نوبت‌های من». The barber sees the average and the comments in the Customers tab, and each rating in the day view.
+- **Customer score (0 to 100), barber only:** how often they come (40 points, full at 10 visits), how rarely they cancel (30 points; a declined booking does not count against them), and the barber's own 1 to 5 stars for the customer (30 points; 3 stars' worth until given). The barber gives stars on the customer's card or on a finished booking; customers never see them. The list can be sorted by score, and the CSV export includes it.
 
 ## Change services, prices or hours
 Edit `config.js` (`SERVICES`, `HOURS`, `DRINKS`). In shared mode, if you add a service or change its duration or `vip`, make the same change in the list at the top of `supabase.sql` and run it again. Otherwise the database refuses bookings for that service.

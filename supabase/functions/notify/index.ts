@@ -1,4 +1,5 @@
-// Ario Barber: sends "new booking" notifications to the barber's phones.
+// Ario Barber: sends notifications. The barber's phones: new bookings and cancellations.
+// Customers' phones: their booking was confirmed, moved, declined, cancelled or done.
 // Supabase: Dashboard > Edge Functions > Deploy a new function > Via Editor. Name it: notify
 //
 // The database wakes this function after a booking. The request itself is never trusted or read:
@@ -75,14 +76,14 @@ async function send(sub, text, sign) {
   return "fail";
 }
 
+// The database says what to send and to which phones, so new kinds of message need no change here.
 async function work() {
-  let w = await rpc("ario_push_take");
-  if (!w.public) { await makeKeys(); const k = await rpc("ario_push_take"); w = { ...k, jobs: [...w.jobs, ...k.jobs] }; }
+  let w = await rpc("ario_push_take", { p_v: 2 });
+  if (!w.public) { await makeKeys(); const k = await rpc("ario_push_take", { p_v: 2 }); w = { ...k, jobs: [...w.jobs, ...k.jobs] }; }
   if (!w.jobs.length) return;
   const sign = await signer(w.private, w.public), gone = new Set(), done = [];
   await Promise.all(w.jobs.map(async (j) => {
-    const text = JSON.stringify(j.booking ? { booking: j.booking } : { test: true });
-    const to = j.endpoint ? w.subs.filter((s) => s.endpoint === j.endpoint) : w.subs;
+    const text = JSON.stringify(j.data), to = j.to || [];
     const res = await Promise.all(to.map(async (s) => { const r = await send(s, text, sign); if (r === "gone") gone.add(s.endpoint); return r; }));
     // one phone reached is enough: trying again would ring that phone twice
     if (!res.length || res.includes("ok") || !res.includes("fail")) done.push(j.id);

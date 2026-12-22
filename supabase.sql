@@ -313,15 +313,61 @@ begin
   return jsonb_build_object('added', n_add, 'existing', n_old, 'bad', n_bad, 'joined', n_club);
 end $$;
 
--- Visits so far (done, or confirmed and in the past) and the last one, per customer.
+-- ---------- ratings and customer scores ----------
+-- The customer rates a finished service (1 to 5 stars, a short comment).
+alter table public.bookings add column if not exists rating smallint check (rating between 1 and 5);
+alter table public.bookings add column if not exists rating_note text not null default '' check (char_length(rating_note) <= 300);
+alter table public.bookings add column if not exists rated_at timestamptz;
+-- The barber's own stars for a customer. Kept apart from customers, so the customer never sees them.
+create table if not exists public.customer_scores (
+  customer_id uuid primary key references public.customers on delete cascade,
+  stars       smallint not null check (stars between 1 and 5),
+  updated_at  timestamptz not null default now()
+);
+alter table public.customer_scores enable row level security;
+revoke all on public.customer_scores from public, anon, authenticated;
+
+-- Per customer: visits (done, or confirmed and in the past), the last one, own cancellations,
+-- the stars they gave the shop, and the barber's stars for them. The apps work out the score from these.
+drop function if exists public.barber_customer_stats();
 create or replace function public.barber_customer_stats()
-returns table (customer_id uuid, visits int, last_visit date)
+returns table (customer_id uuid, visits int, last_visit date, cancels int, rated int, stars numeric, barber_stars smallint)
 language plpgsql stable security definer set search_path = '' as $$
 begin
   if not public.is_barber() then raise exception 'not_barber'; end if;
-  return query select b.customer_id, count(*)::int, max(b.date) from public.bookings b
-    where b.customer_id is not null and (b.status = 'done' or (b.status in ('approved','moved') and b.date < current_date))
-    group by b.customer_id;
+  return query
+    with b as (
+      select b.customer_id,
+        count(*) filter (where b.status = 'done' or (b.status in ('approved','moved') and b.date < current_date))::int v,
+        max(b.date) filter (where b.status = 'done' or (b.status in ('approved','moved') and b.date < current_date)) l,
+        count(*) filter (where b.status = 'cancelled')::int c,
+        count(b.rating)::int r, round(avg(b.rating), 1) a
+      from public.bookings b where b.customer_id is not null group by b.customer_id)
+    select coalesce(b.customer_id, s.customer_id), coalesce(b.v, 0), b.l, coalesce(b.c, 0), coalesce(b.r, 0), b.a, s.stars
+    from b full join public.customer_scores s on s.customer_id = b.customer_id;
+end $$;
+
+-- The barber's stars for a customer; null clears them.
+create or replace function public.barber_rate_customer(p_id uuid, p_stars int) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  if p_stars is not null and p_stars not between 1 and 5 then raise exception 'bad_input'; end if;
+  if not exists (select 1 from public.customers where id = p_id) then raise exception 'changed'; end if;
+  if p_stars is null then delete from public.customer_scores where customer_id = p_id;
+  else insert into public.customer_scores values (p_id, p_stars, now())
+    on conflict (customer_id) do update set stars = excluded.stars, updated_at = now();
+  end if;
+end $$;
+
+-- The latest ratings customers gave, for the barber.
+create or replace function public.barber_reviews(p_limit int default 30)
+returns table (booking_id uuid, customer_id uuid, name text, service text, date date, rating smallint, note text, rated_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_barber() then raise exception 'not_barber'; end if;
+  return query select b.id, b.customer_id, b.name, b.service, b.date, b.rating, b.rating_note, b.rated_at
+    from public.bookings b where b.rating is not null order by b.rated_at desc limit least(greatest(p_limit, 1), 200);
 end $$;
 
 -- ---------- customer actions ----------
@@ -371,14 +417,29 @@ exception when unique_violation then
   raise exception 'slot_taken';
 end $$;
 
+-- A request may be withdrawn at any time. A confirmed booking only until 2 hours before it starts (shop time).
 create or replace function public.cancel_booking(p_id uuid) returns void
 language plpgsql security definer set search_path = '' as $$
+declare b public.bookings;
 begin
   perform public.ario_lock();
-  update public.bookings set status = 'cancelled'
-    where id = p_id and user_id = auth.uid() and status in ('pending','approved','moved');
+  select * into b from public.bookings where id = p_id and user_id = auth.uid() and status in ('pending','approved','moved');
   if not found then raise exception 'changed'; end if;
+  if b.status <> 'pending' and (b.date + b.time) at time zone 'Asia/Tehran' < now() + interval '2 hours' then
+    raise exception 'too_late';
+  end if;
+  update public.bookings set status = 'cancelled' where id = p_id;
   delete from public.claims where booking_id = p_id;
+end $$;
+
+-- Stars for a finished service, by the customer who booked it. May be changed for 30 days.
+create or replace function public.rate_booking(p_id uuid, p_stars int, p_note text default '') returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_stars is null or p_stars not between 1 and 5 or char_length(coalesce(p_note, '')) > 300 then raise exception 'bad_input'; end if;
+  update public.bookings set rating = p_stars, rating_note = trim(coalesce(p_note, '')), rated_at = now()
+    where id = p_id and user_id = auth.uid() and status = 'done' and date >= current_date - 30;
+  if not found then raise exception 'changed'; end if;
 end $$;
 
 -- ---------- barber actions ----------
@@ -496,7 +557,8 @@ revoke execute on function
   public.barber_done(uuid), public.barber_block(text[], boolean),
   public.ario_phone(text), public.ario_customer_for(uuid, text, text), public.customer_profile(text, text),
   public.barber_save_customer(uuid, text, text, boolean), public.barber_club(uuid, boolean),
-  public.barber_delete_customer(uuid), public.barber_customer_stats(), public.barber_import_customers(jsonb, boolean)
+  public.barber_delete_customer(uuid), public.barber_customer_stats(), public.barber_import_customers(jsonb, boolean),
+  public.rate_booking(uuid, int, text), public.barber_rate_customer(uuid, int), public.barber_reviews(int)
 from public, anon, authenticated;
 grant execute on function
   public.is_barber(),
@@ -507,12 +569,15 @@ grant execute on function
   public.barber_done(uuid), public.barber_block(text[], boolean),
   public.customer_profile(text, text), public.barber_save_customer(uuid, text, text, boolean),
   public.barber_club(uuid, boolean), public.barber_delete_customer(uuid), public.barber_customer_stats(),
-  public.barber_import_customers(jsonb, boolean)
+  public.barber_import_customers(jsonb, boolean),
+  public.rate_booking(uuid, int, text), public.barber_rate_customer(uuid, int), public.barber_reviews(int)
 to authenticated;
 
--- ---------- notifications on the barber's phone ----------
--- A new customer booking is put in push_queue, then the "notify" Edge Function
--- (supabase/functions/notify/index.ts) is woken to send it. If sending fails, the booking itself is unaffected.
+-- ---------- notifications ----------
+-- The barber's phones hear of new bookings and customer cancellations. A customer's phones hear when the barber
+-- confirms, moves, declines or cancels their booking, and when it is done (to rate it).
+-- Each event is put in push_queue, then the "notify" Edge Function (supabase/functions/notify/index.ts)
+-- is woken to send it. If sending fails, the booking itself is unaffected.
 
 do $$ begin
   if to_regnamespace('net') is null then create extension pg_net with schema extensions; end if;
@@ -550,7 +615,21 @@ create table if not exists public.push_queue (
   taken_at   timestamptz,
   check (num_nonnulls(booking_id, endpoint) = 1)
 );
+-- new, cancel (to the barber); approved, moved, declined, rejected, done (to the customer)
+alter table public.push_queue add column if not exists kind text not null default 'new';
 create index if not exists push_queue_booking on public.push_queue (booking_id);
+
+-- Customers' phones that asked for notifications. The same phone may also be the barber's.
+create table if not exists public.customer_push (
+  endpoint   text primary key check (endpoint ~ '^https://' and char_length(endpoint) <= 2000),
+  user_id    uuid not null references auth.users on delete cascade,
+  p256dh     text not null check (char_length(p256dh) <= 200),
+  auth       text not null check (char_length(auth) <= 100),
+  created_at timestamptz not null default now()
+);
+create index if not exists customer_push_user on public.customer_push (user_id);
+alter table public.customer_push enable row level security;
+revoke all on public.customer_push from public, anon, authenticated;
 create index if not exists push_queue_endpoint on public.push_queue (endpoint);
 
 alter table public.push_config enable row level security;
@@ -585,6 +664,32 @@ drop trigger if exists ario_push_booking on public.bookings;
 create trigger ario_push_booking after insert on public.bookings
   for each row when (not new.by_barber) execute function public.ario_push_booking();
 
+create or replace function public.ario_push_change() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare k text;
+begin
+  if new.status = 'cancelled' and old.status <> 'cancelled' then
+    -- cancelled before the barber even heard of it: say nothing at all
+    delete from public.push_queue where booking_id = new.id and kind = 'new' and taken_at is null;
+    if not found and exists (select 1 from public.push_subs) then k := 'cancel'; end if;
+  elsif new.user_id is not null and not new.by_barber and new.status in ('approved','moved','rejected','done')
+        and (new.status <> old.status or (new.status = 'moved' and (new.date, new.time) is distinct from (old.date, old.time)))
+        and exists (select 1 from public.customer_push where user_id = new.user_id) then
+    k := case when new.status = 'rejected' and old.status = 'pending' then 'declined' else new.status end;
+  end if;
+  if k is not null then
+    insert into public.push_queue (booking_id, kind) values (new.id, k);
+    perform public.ario_push_wake();
+  end if;
+  return null;
+exception when others then
+  raise warning 'ario push: %', sqlerrm;
+  return null;
+end $$;
+drop trigger if exists ario_push_change on public.bookings;
+create trigger ario_push_change after update of status, date, time on public.bookings
+  for each row execute function public.ario_push_change();
+
 -- The public key phones need to subscribe. Null the first time: the function is making it, ask again.
 create or replace function public.barber_push_key() returns text
 language plpgsql security definer set search_path = '' as $$
@@ -613,6 +718,39 @@ begin
   delete from public.push_subs where endpoint = p_endpoint and user_id = auth.uid();
 end $$;
 
+-- The same key for customers' phones.
+create or replace function public.push_key() returns text
+language plpgsql security definer set search_path = '' as $$
+declare k text;
+begin
+  if auth.uid() is null then raise exception 'not_signed_in'; end if;
+  select public_key into k from public.push_config;
+  if k is null then perform public.ario_push_wake(); end if;
+  return k;
+end $$;
+
+create or replace function public.customer_push_on(p_endpoint text, p_p256dh text, p_auth text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not_signed_in'; end if;
+  insert into public.customer_push (endpoint, user_id, p256dh, auth) values (p_endpoint, auth.uid(), p_p256dh, p_auth)
+  on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = now();
+  delete from public.customer_push where endpoint in (
+    select c.endpoint from public.customer_push c where c.user_id = auth.uid() order by c.created_at desc offset 5);
+end $$;
+
+create or replace function public.customer_push_off(p_endpoint text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from public.customer_push where endpoint = p_endpoint and user_id = auth.uid();
+end $$;
+
+-- Is this phone getting this customer's notifications?
+create or replace function public.customer_push_has(p_endpoint text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.customer_push where endpoint = p_endpoint and user_id = auth.uid());
+$$;
+
 create or replace function public.barber_push_test(p_endpoint text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -630,44 +768,68 @@ language sql security definer set search_path = '' as $$
 $$;
 
 -- What to send now. Work that was taken but not finished is offered again after a minute, for up to a day.
-create or replace function public.ario_push_take() returns jsonb
+-- p_v 1: the first version of the function (new bookings and tests only). 2: every kind, with who to send it to.
+drop function if exists public.ario_push_take();
+create or replace function public.ario_push_take(p_v int default 1) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare v_ids bigint[];
+  barber_subs jsonb := (select coalesce(jsonb_agg(jsonb_build_object('endpoint', endpoint, 'p256dh', p256dh, 'auth', auth)), '[]') from public.push_subs);
 begin
   delete from public.push_queue where created_at < now() - interval '1 day';
   with q as (
-    select id from public.push_queue where taken_at is null or taken_at < now() - interval '1 minute'
+    select id from public.push_queue where (taken_at is null or taken_at < now() - interval '1 minute')
+      and (p_v >= 2 or endpoint is not null or kind = 'new')
     order by id limit 50 for update skip locked
   ), t as (
     update public.push_queue p set taken_at = now() from q where p.id = q.id returning p.id
   ) select array_agg(id) into v_ids from t;
+  if p_v < 2 then
+    return jsonb_build_object(
+      'public', (select public_key from public.push_config),
+      'private', (select private_key from public.push_config),
+      'subs', barber_subs,
+      'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'endpoint', q.endpoint, 'booking',
+          case when b.id is not null then jsonb_build_object('id', b.id, 'name', b.name, 'service', b.service,
+            'date', b.date, 'time', to_char(b.time, 'HH24:MI')) end) order by q.id), '[]')
+        from public.push_queue q left join public.bookings b on b.id = q.booking_id
+        where q.id = any (v_ids) and (b.id is null or b.status = 'pending')));
+  end if;
   return jsonb_build_object(
     'public', (select public_key from public.push_config),
     'private', (select private_key from public.push_config),
-    'subs', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', endpoint, 'p256dh', p256dh, 'auth', auth)), '[]') from public.push_subs),
-    'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'endpoint', q.endpoint, 'booking',
-        case when b.id is not null then jsonb_build_object('id', b.id, 'name', b.name, 'service', b.service,
-          'date', b.date, 'time', to_char(b.time, 'HH24:MI')) end) order by q.id), '[]')
+    'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id,
+        'to', case when q.endpoint is not null then (select coalesce(jsonb_agg(x), '[]') from jsonb_array_elements(barber_subs) x where x->>'endpoint' = q.endpoint)
+                   when q.kind in ('new','cancel') then barber_subs
+                   else (select coalesce(jsonb_agg(jsonb_build_object('endpoint', c.endpoint, 'p256dh', c.p256dh, 'auth', c.auth)), '[]')
+                         from public.customer_push c where c.user_id = b.user_id) end,
+        'data', case when q.endpoint is not null then '{"test": true}'::jsonb
+                     else jsonb_build_object('kind', q.kind, 'for', case when q.kind in ('new','cancel') then 'barber' else 'customer' end,
+                       'booking', jsonb_build_object('id', b.id, 'name', b.name, 'service', b.service, 'date', b.date,
+                         'time', to_char(b.time, 'HH24:MI'), 'note', left(b.barber_note, 200))) end) order by q.id), '[]')
       from public.push_queue q left join public.bookings b on b.id = q.booking_id
-      where q.id = any (v_ids) and (b.id is null or b.status = 'pending')));
+      where q.id = any (v_ids) and (q.endpoint is not null or b.status =
+        case q.kind when 'new' then 'pending' when 'cancel' then 'cancelled' when 'declined' then 'rejected' else q.kind end)));
 end $$;
 
 create or replace function public.ario_push_finish(p_ids bigint[], p_gone text[]) returns void
 language sql security definer set search_path = '' as $$
   delete from public.push_queue where id = any (p_ids);
   delete from public.push_subs where endpoint = any (p_gone);
+  delete from public.customer_push where endpoint = any (p_gone);
 $$;
 
 revoke execute on function
-  public.ario_push_wake(), public.ario_push_booking(), public.barber_push_key(),
+  public.ario_push_wake(), public.ario_push_booking(), public.ario_push_change(), public.barber_push_key(),
   public.barber_push_on(text, text, text), public.barber_push_off(text), public.barber_push_test(text),
-  public.ario_push_keys(text, jsonb), public.ario_push_take(), public.ario_push_finish(bigint[], text[])
+  public.push_key(), public.customer_push_on(text, text, text), public.customer_push_off(text), public.customer_push_has(text),
+  public.ario_push_keys(text, jsonb), public.ario_push_take(int), public.ario_push_finish(bigint[], text[])
 from public, anon, authenticated;
 grant execute on function
-  public.barber_push_key(), public.barber_push_on(text, text, text), public.barber_push_off(text), public.barber_push_test(text)
+  public.barber_push_key(), public.barber_push_on(text, text, text), public.barber_push_off(text), public.barber_push_test(text),
+  public.push_key(), public.customer_push_on(text, text, text), public.customer_push_off(text), public.customer_push_has(text)
 to authenticated;
 grant execute on function
-  public.ario_push_keys(text, jsonb), public.ario_push_take(), public.ario_push_finish(bigint[], text[])
+  public.ario_push_keys(text, jsonb), public.ario_push_take(int), public.ario_push_finish(bigint[], text[])
 to service_role;
 
 -- ---------- live updates, and closing the old test table ----------

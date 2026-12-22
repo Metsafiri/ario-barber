@@ -141,7 +141,7 @@ input[type=tel]{direction:ltr;text-align:right}
 .bb-kpis div{background:var(--bg);border-radius:12px;padding:10px 12px}.bb-kpis b{display:block;font-size:17px}.bb-kpis small{color:var(--mut);font-size:13px}
 .bb-drinks{background:#141414;color:#fff;border-radius:12px;padding:10px 14px;margin-bottom:10px;font-size:15px}
 .bb-row{grid-template-columns:64px minmax(0,1fr);gap:12px;align-items:start}
-.bb-row.pending{opacity:.75;border-style:dashed;border-color:var(--wait)}.bb-row.done{opacity:.6}
+.bb-row.pending{opacity:.75;border-style:dashed;border-color:var(--wait)}.bb-row.done{opacity:.9}.bb-row.cancelled{opacity:.55;border-style:dashed}
 .bb-time{font:24px "Lalezar",sans-serif;line-height:1.1;text-align:center}.bb-time small{display:block;font:13px "Vazirmatn";color:var(--mut)}
 .bb-st{display:inline-block;font-size:12px;font-weight:800;border-radius:10px;padding:0 8px;background:var(--pan);margin-top:4px;justify-self:start}
 .bb-st.approved,.bb-st.moved{background:var(--ok);color:#fff}.bb-st.pending{background:var(--wait);color:#fff}
@@ -198,4 +198,34 @@ input[type=tel]{direction:ltr;text-align:right}
 .bb-ir:last-child{border-bottom:0}
 .bb-ir input{width:22px;height:22px;flex:none;accent-color:#c9a227}
 .bb-ir.bad{opacity:.6}
-.bb-ir small{color:var(--mute,#888)}
+.bb-ir small{color:var(--mut)}
+/* customer scores, stars and reviews (barber) */
+.bb-score{display:inline-block;font-size:12px;font-weight:800;border-radius:10px;padding:1px 8px;margin-inline-start:4px;vertical-align:middle;white-space:nowrap}
+.bb-score.gold{background:#c9a227;color:#1a1200}.bb-score.good{background:var(--ok);color:#fff}
+.bb-score.mid{background:var(--pan);color:var(--ink);border:1px solid var(--line)}.bb-score.low{background:var(--red);color:#fff}
+.bb-stars{color:#c9a227;letter-spacing:1px;white-space:nowrap}
+.bb-starbar{display:inline-flex;gap:2px;vertical-align:middle}
+.bb-sb{min-width:40px;min-height:40px;border:0;background:none;font-size:24px;line-height:1;color:light-dark(#c9c9c4,#55565c);padding:0;cursor:pointer}
+.bb-sb.on{color:#c9a227}
+.bb-rate-c{font-size:14px;margin-top:6px}
+.bb-sort{display:flex;align-items:center;gap:8px;font-size:14px;margin:8px 0;flex-wrap:wrap}
+.bb-chip{min-height:40px;border-radius:20px;border:2px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px;font:inherit;font-weight:700}
+.bb-chip[aria-pressed=true]{border-color:#c9a227;background:#c9a227;color:#1a1200}
+.bb-rev{border:2px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:8px}
+.bb-scorebox{border:2px solid var(--line);border-radius:12px;padding:10px 14px;margin:10px 0}
+/* stars, cancel rule and notifications (customer) */
+.stars{display:flex;gap:4px;justify-content:flex-start}
+.star{min-width:44px;min-height:44px;border:0;background:none;font-size:30px;line-height:1;color:light-dark(#c9c9c4,#55565c);padding:0;cursor:pointer}
+.star.on{color:#c9a227}
+.stars.big .star{font-size:36px}
+.rate{display:grid;gap:4px;margin-top:6px}
+.rate .f{display:grid;gap:4px;font-size:14px}
+.rate textarea{font:inherit;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);padding:8px 10px}
+.btn.sm{min-height:44px;padding:0 18px;font-size:15px;justify-self:start}
+.ok-line{color:var(--ok);font-weight:700;font-size:14px}
+.m.late{color:var(--wait)}
+.push-card{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:2px solid var(--line);border-radius:14px;padding:12px 16px;margin:12px 0;text-align:start;font-size:15px}
+.push-on{font-size:14px;margin:0 0 8px}
+.rate-home{display:grid;gap:4px}
+.rate-home .stars{justify-content:center}
+.bb-st.cancelled{background:var(--red);color:#fff}

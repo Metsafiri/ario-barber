@@ -90,6 +90,30 @@ const effective = it => {
 };
 const items = () => (Array.isArray(mine?.items)?mine.items:[]).filter(it=>okItem(it)&&okDate(it.origDate)&&okTime(it.origTime)).map(effective);
 const CONN_ERR = `<p class="empty">اتصال برقرار نشد. اینترنت خود را بررسی کنید و دوباره تلاش کنید.</p><button class="btn" data-retry="1">تلاش دوباره</button>`;
+// A request may be withdrawn at any time; a confirmed booking until 2 hours before it starts.
+const CANCEL_H = 2;
+const startsIn = it => (parseD(it.date).getTime() + toMin(it.time)*60000 - Date.now()) / 3600000;
+const canCancel = it => it.st==="pending" || startsIn(it) >= CANCEL_H;
+// Stars for a finished service, for 30 days.
+const rateable = it => it.st==="done" && (Date.now()-parseD(it.date).getTime()) < 31*864e5;
+const STARS = (it,big) => `<div class="stars${big?" big":""}" role="group" aria-label="امتیاز از ۱ تا ۵">${[1,2,3,4,5].map(n=>`<button class="star${(it.rating||0)>=n?" on":""}" data-rate="${esc(it.id)}|${n}" aria-label="${fa(n)} ستاره" aria-pressed="${it.rating===n}">★</button>`).join("")}</div>`;
+function rateBox(it,big){
+  if(!rateable(it)) return it.rating?`<div class="rate"><span class="m">امتیاز شما: ${"★".repeat(it.rating)}</span>${it.ratingNote?`<div class="m">«${esc(it.ratingNote)}»</div>`:""}</div>`:"";
+  const note=it.rating&&!it.ratingNote&&S.noteFor===it.id;
+  return `<div class="rate"><span class="m">${it.rating?"امتیاز شما (برای تغییر، ستاره دیگری بزنید):":"به این خدمت از ۱ تا ۵ ستاره امتیاز دهید:"}</span>${STARS(it,big)}
+    ${it.ratingNote?`<div class="m">نظر شما: «${esc(it.ratingNote)}»</div>`:""}
+    ${note?`<label class="f">نظرتان (اختیاری)<textarea id="f-rnote" maxlength="300" rows="2" placeholder="مثلاً: خیلی راضی بودم">${esc(S.rnote||"")}</textarea></label><button class="btn sm" data-rnote="${esc(it.id)}">ثبت نظر</button>`:""}
+    ${S.rateMsg===it.id?`<div class="ok-line">ممنون از امتیاز شما!</div>`:""}</div>`;
+}
+// Notifications on this phone: "none", "ios", "blocked", "off", "on"; "" until known.
+let push="";
+function pushCard(){
+  if(push==="off") return `<div class="push-card"><span><b>از تأیید یا تغییر نوبت باخبر شوید</b><br>حتی وقتی برنامه بسته است.</span><button class="btn sm" data-push="on">روشن کردن اعلان</button></div>`;
+  if(push==="blocked") return `<div class="push-card"><span>اعلان‌های این برنامه بسته است. برای باخبر شدن از تأیید یا لغو نوبت، در تنظیمات گوشی اعلان‌ها را مجاز کنید.</span></div>`;
+  if(push==="ios") return `<div class="push-card"><span>برای دریافت اعلان در آیفون، در Safari «Add to Home Screen» را بزنید و برنامه را از صفحهٔ اصلی باز کنید.</span></div>`;
+  if(push==="on" && S.page==="mine") return `<p class="m push-on">🔔 اعلان‌های نوبت روشن است · <button class="lnk2" data-push="off">خاموش کردن</button></p>`;
+  return "";
+}
 const upcoming = it => it.date>dstr(new Date()) || (it.date===dstr(new Date()) && toMin(it.time)+((svc(it.service)?.min)||30) > new Date().getHours()*60+new Date().getMinutes());
 
 /* ---------- pages ---------- */
@@ -117,6 +141,8 @@ function pHome(){
      <p>نوبتت را در چند ثانیه رزرو کن؛ بقیه‌اش با ما.</p>
      <button class="cta" data-go="svc">رزرو نوبت</button>
      ${nx?`<div class="next">نوبت بعدی شما: <b>${esc(svc(nx.service)?.name||"")}</b><br>${esc(longDate(nx.date))} · ساعت ${fa(nx.time)}</div>`:""}
+     ${(()=>{ const r=items().filter(it=>rateable(it)&&(!it.rating||S.rateMsg===it.id)&&(Date.now()-parseD(it.date).getTime())<15*864e5).sort((a,b)=>b.date.localeCompare(a.date))[0];
+        return r?`<div class="next rate-home"><b>«${esc(svc(r.service)?.name||"")}» چطور بود؟</b><span class="m">${esc(longDate(r.date))}</span>${rateBox(r,true)}</div>`:""; })()}
      <button class="lnk" data-go="mine">نوبت‌های من${pend?" ("+fa(pend)+" در انتظار تأیید)":""}</button>
      ${prof?`<button class="lnk" data-me="home">حساب من</button>`:""}
    </div>
@@ -214,7 +240,7 @@ function pInfo(){
 
 function pDone(){
   return `<div class="pg done"><div class="ic">✓</div><h2>درخواست شما ثبت شد</h2>
-   <p>به محض تأیید آرایشگر، نوبت در بخش «نوبت‌های من» قطعی نمایش داده می‌شود.</p>
+   <p>به محض تأیید آرایشگر، نوبت در بخش «نوبت‌های من» قطعی نمایش داده می‌شود.</p>${pushCard()}
    <button class="btn" data-go="mine">نوبت‌های من</button><button class="lnk" style="color:inherit" data-go="home">بازگشت به صفحهٔ اصلی</button></div>`;
 }
 
@@ -234,8 +260,10 @@ function pMine(){
       ${it.st==="moved"?`<div class="m">زمان قبلی: ${esc(longDate(it.origDate))} ساعت ${fa(it.origTime)}</div>`:""}
       <div class="m">${money(s.price)}${it.address?" · "+esc(it.address):""}${it.drinks?.length||it.drinkOther?" · پذیرایی: "+esc([...(it.drinks||[]),it.drinkOther].filter(Boolean).join("، ")):""}</div>
       ${it.barberNote?`<div class="bn">پیام آرایشگر: ${esc(it.barberNote)}</div>`:""}
-      ${cancel?`<button class="x" data-cx="${esc(it.id)}">لغو نوبت</button>`:""}</div>`};
-    body = (!all.length?`<p class="empty">هنوز نوبتی ثبت نکرده‌اید.</p>`:"")
+      ${it.st==="done"?rateBox(it):""}
+      ${cancel?(canCancel(it)?`<button class="x" data-cx="${esc(it.id)}">${it.st==="pending"?"انصراف از درخواست":"لغو نوبت"}</button>${it.st!=="pending"?`<div class="m">لغو تا ${fa(CANCEL_H)} ساعت پیش از نوبت ممکن است.</div>`:""}`
+        :`<div class="m late">کمتر از ${fa(CANCEL_H)} ساعت به نوبت مانده و لغو از برنامه ممکن نیست. برای تغییر با آرایشگاه تماس بگیرید.</div>`):""}</div>`};
+    body = pushCard() + (!all.length?`<p class="empty">هنوز نوبتی ثبت نکرده‌اید.</p>`:"")
      + (ok.length?`<h3 class="sec">نوبت‌های قطعی</h3>${ok.map(it=>card(it,true)).join("")}`:"")
      + (wait.length?`<h3 class="sec">در انتظار تأیید آرایشگر</h3>${wait.map(it=>card(it,true)).join("")}`:"")
      + (past.length?`<h3 class="sec">سابقه</h3>${past.slice(0,10).map(it=>card(it,false)).join("")}`:"");
@@ -319,8 +347,11 @@ async function saveProfile(){
     if(bt){ bt.disabled=false; bt.textContent=label; }
   }finally{ sending=false; }
 }
+const TOO_LATE = "کمتر از ۲ ساعت به نوبت مانده و لغو از برنامه ممکن نیست. برای تغییر با آرایشگاه تماس بگیرید.";
 async function cancel(id){
-  if(API){ try{ await API.cancel(id); }catch(e){ alertLine("لغو انجام نشد. دوباره تلاش کنید."); } return; }
+  const cur=items().find(x=>x.id===id);
+  if(cur && !canCancel(cur)){ render(); alertLine(TOO_LATE); return; }
+  if(API){ try{ await API.cancel(id); }catch(e){ render(); alertLine(e?.message==="too_late"?TOO_LATE:"لغو انجام نشد. دوباره تلاش کنید."); } return; }
   const list=(mine?.items||[]).map(it=>it.id===id?{...it,status:"cancelled",cancelledAt:Date.now()}:it);
   const it=items().find(x=>x.id===id);
   try{
@@ -328,6 +359,24 @@ async function cancel(id){
     const ks=new Set([...(it?.slots||[]), ...(it?slotKeys(it.date,it.time,svc(it.service)?.min||30):[])]);
     for(const k of ks) { try{await db.doc("taken/"+k+"_"+id).delete()}catch(_){} }
   }catch(e){ alertLine("لغو انجام نشد. دوباره تلاش کنید."); }
+}
+async function rate(id,stars,note){
+  const it=items().find(x=>x.id===id); if(!it||!rateable(it)) return;
+  const first=!it.rating;
+  try{
+    if(API) await API.rate(id,stars,note??it.ratingNote??"");
+    else { const list=(mine?.items||[]).map(x=>x.id===id?{...x,rating:stars,ratingNote:note??x.ratingNote??"",ratedAt:Date.now()}:x);
+      await db.doc("bookings/"+uid).set({...mine,items:list,updated:Date.now()}); }
+    S.rateMsg=id; if(first) S.noteFor=id; if(note!==undefined){ S.noteFor=null; S.rnote=""; }
+    render();
+  }catch(e){ render(); alertLine("امتیاز ثبت نشد. اینترنت را بررسی کنید و دوباره تلاش کنید."); }
+}
+const PUSH=window.ARIO_PUSH;
+async function readPush(){ if(!PUSH) return; try{ push=await PUSH.state(); }catch(e){ push=""; } refresh(); }
+async function doPush(act){
+  try{ await PUSH[act](); }
+  catch(e){ if(e?.message==="blocked") push="blocked"; else alertLine("اعلان روشن نشد. دوباره تلاش کنید."); }
+  await readPush();
 }
 function alertLine(t){ const p=document.querySelector(".pg"); if(p){const e=document.createElement("p");e.className="err";e.textContent=t;p.prepend(e)} }
 
@@ -341,6 +390,9 @@ document.addEventListener("click",e=>{
   else if(d.d){ S.date=d.d; S.time=null; render(); }
   else if(d.t){ S.time=d.t; S.full=false; render(); }
   else if(d.dr){ S.drinks=S.drinks.includes(d.dr)?S.drinks.filter(x=>x!==d.dr):[...S.drinks,d.dr]; render(); }
+  else if(d.rate){ const [id,n]=d.rate.split("|"); rate(id,+n); }
+  else if(d.rnote){ rate(d.rnote,(items().find(x=>x.id===d.rnote)||{}).rating,(S.rnote||"").trim()); }
+  else if(d.push) doPush(d.push);
   else if(d.cx){ if(b.classList.contains("arm")) cancel(d.cx); else { b.classList.add("arm"); b.textContent="برای لغو دوباره بزنید"; } }
   else if(d.retry) location.reload();
   else if(b.id==="next") next();
@@ -348,6 +400,7 @@ document.addEventListener("click",e=>{
   else if(b.id==="save-prof") saveProfile();
 });
 document.addEventListener("input",e=>{
+  if(e.target.id==="f-rnote"){ S.rnote=e.target.value; return; }
   const m={"f-addr":"address","f-addrnote":"addrNote","f-dro":"drinkOther","f-name":"name","f-phone":"phone","f-note":"note"}[e.target.id];
   if(!m) return; S[m]=e.target.value;
   if(m==="address"){ const n=$("next"); if(n) n.disabled=S.address.trim().length<8; }
@@ -367,7 +420,7 @@ function watchDecisions(){
     },()=>{}));
   }
 }
-function refresh(){ if(["home","mine","time","info","me"].includes(S.page)){ const y=scrollY; const f=document.activeElement?.id; if(["home","me"].includes(S.page)&&/^f-/.test(f||"")) return; if(S.page==="info"&&f) { const b=$("submit"); if(b) b.disabled=!(conn==="ok"&&mineLoaded); return; } render(); scrollTo(0,y); } }
+function refresh(){ if(["home","mine","time","info","me","done"].includes(S.page)){ const y=scrollY; const f=document.activeElement?.id; if(f==="f-rnote") return; if(["home","me"].includes(S.page)&&/^f-/.test(f||"")) return; if(S.page==="info"&&f) { const b=$("submit"); if(b) b.disabled=!(conn==="ok"&&mineLoaded); return; } render(); scrollTo(0,y); } }
 
 async function connect(){
   const fail=()=>{ conn="err"; refresh(); };
@@ -402,8 +455,11 @@ async function connect(){
 
 function start(data){
   if(data && data.S) S={...blank(),...data.S};
-  render(); connect();
+  if(new URLSearchParams(location.search).get("go")==="mine"){ S.page="mine"; history.replaceState(null,"",location.pathname); } // opened from a notification
+  render(); connect(); readPush();
 }
+navigator.serviceWorker?.addEventListener("message",e=>{ if(e.data==="ario-mine"){ go("mine"); } });
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden) readPush(); });
 window.claude?.hot?.snapshot?.(()=>({S}));
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data??{});
 }};

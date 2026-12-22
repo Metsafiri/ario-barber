@@ -15,6 +15,7 @@ let sheet=null;    // open dialog state
 let busy=false;
 let push="";       // notifications on this phone: see ARIO_PUSH in store.js
 let people=[], peopleOk=true; // the customers list, and whether the database has it yet
+let reviews=new Map(), tscores=new Map(); // customers' ratings; test mode: the barber's stars per customer
 
 const WEEK = () => { const out=[],d=new Date(); d.setHours(0,0,0,0); for(let i=0;i<7;i++){ const x=new Date(d); x.setDate(d.getDate()+i); out.push(dstr(x)); } return out; };
 const longDate = d => dayLabel(d)+"، "+jd(d,{day:"numeric",month:"long"});
@@ -42,9 +43,27 @@ const byName = (a,b) => a.name.localeCompare(b.name,"fa");
 function stats(c){
   const today=dstr(new Date()), mine=B.filter(b=>belongs(b,c));
   const next=mine.filter(b=>ACTIVE.includes(b.st) && b.date>=today).length;
-  if(typeof c.visits==="number") return {visits:c.visits,last:c.last,next}; // shared mode: counted by the database
-  const past=mine.filter(b=>b.st==="done" || (CONF.includes(b.st) && b.date<today));
-  return {visits:past.length,last:past.map(b=>b.date).sort().pop()||null,next};
+  const bstars=c.bstars||tscores.get(c.id)||null;
+  if(typeof c.visits==="number") return {visits:c.visits,last:c.last,next,cancels:c.cancels||0,rated:c.rated||0,stars:c.stars??null,bstars}; // shared mode: counted by the database
+  const past=mine.filter(b=>b.st==="done" || (CONF.includes(b.st) && b.date<today)), r=mine.filter(b=>b.rating);
+  return {visits:past.length,last:past.map(b=>b.date).sort().pop()||null,next,cancels:mine.filter(b=>b.st==="cancelled").length,
+    rated:r.length,stars:r.length?Math.round(r.reduce((n,b)=>n+b.rating,0)/r.length*10)/10:null,bstars};
+}
+// Customer score, 0 to 100: how often they come (40), how rarely they cancel (30), the barber's own stars (30).
+function score(c){
+  const st=stats(c);
+  const often=Math.min(st.visits,10)/10, reliable=1-st.cancels/(st.visits+st.cancels+1), liked=st.bstars?(st.bstars-1)/4:.5;
+  const n=Math.round(100*(.4*often+.3*reliable+.3*liked));
+  return {...st,n,often,reliable,liked,tier:n>=80?"gold":n>=60?"good":n>=40?"mid":"low",label:n>=80?"عالی":n>=60?"خوب":n>=40?"معمولی":"ضعیف"};
+}
+const SCORE = sc => `<span class="bb-score ${sc.tier}" title="امتیاز مشتری">${fa(sc.n)} ${sc.label}</span>`;
+const STARS_RO = n => n?`<span class="bb-stars">${"★".repeat(Math.round(n))}${"☆".repeat(5-Math.round(n))}</span>`:"";
+const starBar = (attr,id,cur) => `<span class="bb-starbar">${[1,2,3,4,5].map(n=>`<button class="bb-sb${(cur||0)>=n?" on":""}" ${attr}="${esc(id)}|${n}" aria-label="${fa(n)} ستاره" aria-pressed="${cur===n}">★</button>`).join("")}</span>`;
+// the customers' ratings: from the database, plus any on bookings already loaded
+function allReviews(){
+  const m=new Map(reviews);
+  for(const b of B) if(b.rating && !m.has(b.id)) m.set(b.id,{cid:b.cid||custOf(b)?.id||null,name:b.name,service:b.service,date:b.date,rating:b.rating,note:b.ratingNote||"",at:b.ratedAt||0});
+  return [...m.values()].sort((a,b)=>(b.at||0)-(a.at||0)||b.date.localeCompare(a.date));
 }
 const STAR = `<span class="bb-tag club">★ باشگاه</span>`;
 
@@ -142,6 +161,16 @@ const setClub = (c,on) => run(async()=>{
   if(API) await API.club(c.id,on); else await db.doc("customers/"+c.id).set({...c,id:undefined,club:on,since:on?(c.since||Date.now()):null});
   return {msg:on?c.name+" عضو باشگاه شد.":c.name+" از باشگاه خارج شد."};
 });
+async function rateCust(c,n){
+  if(busy||!c) return; busy=true;
+  const cur=stats(c).bstars, stars=cur===n?null:n; // the same star again clears it
+  try{
+    if(API) await API.rateCustomer(c.id,stars);
+    else stars ? await db.doc("scores/"+c.id).set({stars}) : await db.doc("scores/"+c.id).delete();
+    toast(stars?"امتیاز شما به "+c.name+": "+fa(stars)+" ستاره":"امتیاز "+c.name+" پاک شد.");
+  }catch(e){ toast(e?.code==="PGRST202"?"پایگاه داده هنوز به‌روز نشده است؛ فایل supabase.sql را دوباره اجرا کنید.":"ذخیره نشد. دوباره تلاش کنید.", true); }
+  finally{ busy=false; render(); }
+}
 const dropCust = c => run(async()=>{ if(API) return API.dropCustomer(c.id); await db.doc("customers/"+c.id).delete(); });
 async function copyClub(){
   const nums=people.filter(c=>c.club&&c.phone).sort(byName).map(c=>c.phone);
@@ -252,8 +281,8 @@ const importCust = () => run(async()=>{
 async function exportCust(){
   const q=s=>'"'+String(s??"").replace(/"/g,'""')+'"';
   const day=d=>d?new Date(d).toISOString().slice(0,10):"";
-  const lines=[["name","phone","club","club_since","visits","last_visit","has_app","added"].join(",")];
-  for(const c of [...people].sort(byName)){ const st=stats(c); lines.push([q(c.name),q(c.phone||""),c.club?"yes":"no",day(c.since),st.visits,st.last||"",c.uid?"yes":"no",day(c.created)].join(",")); }
+  const lines=[["name","phone","club","club_since","score","visits","cancels","last_visit","their_rating","your_stars","has_app","added"].join(",")];
+  for(const c of [...people].sort(byName)){ const st=score(c); lines.push([q(c.name),q(c.phone||""),c.club?"yes":"no",day(c.since),st.n,st.visits,st.cancels,st.last||"",st.stars??"",st.bstars||"",c.uid?"yes":"no",day(c.created)].join(",")); }
   const file=new File(["\uFEFF"+lines.join("\r\n")],"ario-customers-"+dstr(new Date())+".csv",{type:"text/csv"});
   if(matchMedia("(pointer:coarse)").matches && navigator.canShare?.({files:[file]})){ try{ await navigator.share({files:[file],title:"مشتریان آریو"}); return; }catch(e){ if(e?.name==="AbortError") return; } }
   const a=document.createElement("a"); a.href=URL.createObjectURL(file); a.download=file.name; document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
@@ -286,8 +315,8 @@ async function doPush(act){
   finally{ busy=false; await readPush(); }
 }
 function pPush(){
-  if(push==="on") return `<div class="bb-push on"><span>اعلان نوبت جدید روشن است</span><button class="bb-b" data-push="test">آزمایش</button><button class="bb-b" data-push="off">خاموش</button></div>`;
-  if(push==="off") return `<div class="bb-push"><span><b>از نوبت جدید فوری باخبر شوید</b><br>حتی وقتی برنامه بسته است.</span><button class="bb-b ok" data-push="on">روشن کردن اعلان</button></div>`;
+  if(push==="on") return `<div class="bb-push on"><span>اعلان نوبت جدید و لغو روشن است</span><button class="bb-b" data-push="test">آزمایش</button><button class="bb-b" data-push="off">خاموش</button></div>`;
+  if(push==="off") return `<div class="bb-push"><span><b>از نوبت جدید و لغو فوری باخبر شوید</b><br>حتی وقتی برنامه بسته است.</span><button class="bb-b ok" data-push="on">روشن کردن اعلان</button></div>`;
   if(push==="blocked") return `<div class="bb-push"><span><b>اعلان‌ها بسته است</b><br>در تنظیمات گوشی، اعلان‌های این برنامه (یا مرورگر) را مجاز کنید و دوباره وارد شوید.</span></div>`;
   if(push==="ios") return `<div class="bb-push"><span><b>برای دریافت اعلان</b><br>ابتدا در Safari از دکمهٔ اشتراک‌گذاری، «Add to Home Screen» را بزنید و برنامه را از صفحهٔ اصلی باز کنید.</span></div>`;
   return "";
@@ -331,8 +360,8 @@ function dayChips(sel,attr){
 
 function pDay(){
   const d=V.day;
-  const list=B.filter(b=>b.date===d && [...CONF,"done","pending"].includes(b.st)).sort((a,b)=>a.time.localeCompare(b.time));
-  const conf=list.filter(b=>CONF.includes(b.st)||b.st==="done");
+  const list=B.filter(b=>b.date===d && [...CONF,"done","pending","cancelled"].includes(b.st)).sort((a,b)=>a.time.localeCompare(b.time));
+  const conf=list.filter(b=>CONF.includes(b.st)||b.st==="done"); // cancelled ones are listed but not counted
   const rev=conf.reduce((n,b)=>n+b.s.price,0);
   const drinks={}; conf.forEach(b=>[...(b.drinks||[]),b.drinkOther].filter(Boolean).forEach(x=>drinks[x]=(drinks[x]||0)+1));
   const dk=Object.entries(drinks);
@@ -344,6 +373,9 @@ function pDay(){
       <div>${detail(b)}<span class="bb-st ${b.st}">${esc(STATUS[b.st]||b.st)}</span>
        ${CONF.includes(b.st)?`<div class="bb-act"><button class="bb-b ok" data-dn="${esc(b.id)}">انجام شد</button><button class="bb-b" data-mv="${esc(b.id)}">جابه‌جایی</button><button class="bb-b no" data-rj="${esc(b.id)}">لغو</button></div>`:""}
        ${b.st==="pending"?`<div class="bb-act"><button class="bb-b" data-tab="req">بررسی درخواست</button></div>`:""}
+       ${b.st==="cancelled"?`<div class="bb-meta">مشتری این نوبت را لغو کرد؛ زمانش دوباره آزاد است.</div>`:""}
+       ${b.st==="done"?`${b.rating?`<div class="bb-meta">امتیاز مشتری به این خدمت: ${STARS_RO(b.rating)}</div>${b.ratingNote?`<div class="bb-note">«${esc(b.ratingNote)}»</div>`:""}`:b.uid&&!b.byBarber?`<div class="bb-meta">مشتری هنوز امتیاز نداده است.</div>`:""}
+         ${custOf(b)?`<div class="bb-rate-c">امتیاز شما به ${esc(custOf(b).name)}: ${starBar("data-cstar",custOf(b).id,stats(custOf(b)).bstars)}</div>`:""}`:""}
       </div></article>`).join(""):`<p class="bb-empty">برای ${esc(longDate(d))} نوبتی ثبت نشده است.</p>`}`;
 }
 
@@ -368,21 +400,32 @@ function pAvail(){
 
 function pCust(){
   if(!peopleOk) return `<p class="bb-empty">برای فهرست مشتریان و باشگاه، فایل supabase.sql را یک بار دیگر در Supabase اجرا کنید.</p>`;
-  const n=people.filter(c=>c.club).length;
-  return `<div class="bb-kpis"><div><b>${fa(people.length)}</b><small>مشتری</small></div><div><b>${fa(n)}</b><small>عضو باشگاه</small></div><div><b>${fa(people.filter(c=>c.uid).length)}</b><small>با برنامه</small></div></div>
+  const n=people.filter(c=>c.club).length, rv=allReviews(), avg=rv.length?rv.reduce((x,r)=>x+r.rating,0)/rv.length:0;
+  return `<div class="bb-kpis"><div><b>${fa(people.length)}</b><small>مشتری</small></div><div><b>${fa(n)}</b><small>عضو باشگاه</small></div><div><b>${rv.length?"★"+fa(avg.toFixed(1)):"—"}</b><small>${rv.length?"از "+fa(rv.length)+" نظر":"بدون نظر"}</small></div></div>
    <div class="bb-act" style="margin-bottom:10px"><button class="bb-b ok" data-cnew="1">+ مشتری جدید</button><button class="bb-b ok" data-imp="1">+ افزودن گروهی / از مخاطبین</button>${n?`<button class="bb-b" data-copy="1">کپی شماره‌های اعضای باشگاه</button>`:""}${people.length?`<button class="bb-b" data-export="1">خروجی فایل (CSV)</button>`:""}</div>
    <input id="cu-q" class="bb-q" type="search" placeholder="جستجوی نام یا شماره" autocomplete="off" value="${esc(V.q||"")}">
-   <div id="cu-list">${cuList()}</div>`;
+   <div class="bb-sort">مرتب‌سازی: <button class="bb-chip" data-sort="name" aria-pressed="${V.sort!=="score"}">نام</button><button class="bb-chip" data-sort="score" aria-pressed="${V.sort==="score"}">امتیاز مشتری</button></div>
+   <div id="cu-list">${cuList()}</div>
+   ${pReviews(rv)}`;
+}
+function pReviews(rv){
+  if(!rv.length) return "";
+  const show=V.allRev?rv:rv.slice(0,5);
+  return `<h3 class="bb-sec">نظرات مشتریان دربارهٔ خدمات (${fa(rv.length)})</h3>
+   ${show.map(r=>`<article class="bb-rev"><div><b>${esc(r.name)}</b> ${STARS_RO(r.rating)}</div><div class="bb-meta">${esc(svc(r.service)?.name||r.service)} · ${esc(jd(r.date,{day:"numeric",month:"long"}))}</div>${r.note?`<div class="bb-note">«${esc(r.note)}»</div>`:""}</article>`).join("")}
+   ${rv.length>5?`<button class="bb-b" data-allrev="1">${V.allRev?"نمایش کمتر":"نمایش همه"}</button>`:""}`;
 }
 function cuList(){
   const q=en(V.q||"").trim().toLowerCase(), qd=normPhone(q).replace(/\D/g,"");
-  const list=people.filter(c=>!q || c.name.toLowerCase().includes(q) || (qd.length>=3 && (c.phone||"").includes(qd))).sort(byName);
+  const sc=new Map(people.map(c=>[c.id,score(c)]));
+  const list=people.filter(c=>!q || c.name.toLowerCase().includes(q) || (qd.length>=3 && (c.phone||"").includes(qd)))
+    .sort(V.sort==="score"?(a,b)=>sc.get(b.id).n-sc.get(a.id).n||byName(a,b):byName);
   if(!people.length) return `<p class="bb-empty">هنوز مشتری‌ای نیست. مشتریانی که در برنامه ثبت‌نام می‌کنند یا برایشان نوبت می‌گذارید، این‌جا می‌آیند.</p>`;
   if(!list.length) return `<p class="bb-empty">مشتری‌ای با این نام یا شماره پیدا نشد.</p>`;
-  const row=c=>{ const st=stats(c);
+  const row=c=>{ const st=sc.get(c.id);
     return `<article class="bb-cu${c.club?" club":""}">
-      <div class="bb-who"><b>${esc(c.name)}</b>${c.club?" "+STAR:""}${c.uid?` <span class="bb-st">برنامه</span>`:""}${c.phone?` · <a href="tel:${esc(c.phone)}" dir="ltr">${esc(fa(c.phone))}</a>`:""}</div>
-      <div class="bb-meta">${st.visits?fa(st.visits)+" مراجعه"+(st.last?" · آخرین: "+esc(jd(st.last,{day:"numeric",month:"long"})):""):"بدون مراجعه"}${st.next?" · "+fa(st.next)+" نوبت پیش رو":""}${c.club&&c.since?" · عضو از "+esc(jd(new Date(c.since),{day:"numeric",month:"long",year:"numeric"})):""}</div>
+      <div class="bb-who"><b>${esc(c.name)}</b>${c.club?" "+STAR:""}${c.uid?` <span class="bb-st">برنامه</span>`:""}${c.phone?` · <a href="tel:${esc(c.phone)}" dir="ltr">${esc(fa(c.phone))}</a>`:""} ${SCORE(st)}</div>
+      <div class="bb-meta">${st.visits?fa(st.visits)+" مراجعه"+(st.last?" · آخرین: "+esc(jd(st.last,{day:"numeric",month:"long"})):""):"بدون مراجعه"}${st.cancels?" · "+fa(st.cancels)+" لغو":""}${st.next?" · "+fa(st.next)+" نوبت پیش رو":""}${st.rated?" · امتیازش به ما: ★"+fa(st.stars):""}${c.club&&c.since?" · عضو از "+esc(jd(new Date(c.since),{day:"numeric",month:"long",year:"numeric"})):""}</div>
       <div class="bb-act"><button class="bb-b${c.club?"":" ok"}" data-club="${esc(c.id)}">${c.club?"خروج از باشگاه":"افزودن به باشگاه"}</button><button class="bb-b" data-cbook="${esc(c.id)}">نوبت</button><button class="bb-b" data-cedit="${esc(c.id)}">ویرایش</button></div></article>`; };
   const club=list.filter(c=>c.club), rest=list.filter(c=>!c.club);
   return (club.length?`<h3 class="bb-sec">اعضای باشگاه مشتریان (${fa(club.length)})</h3>${club.map(row).join("")}`:"")
@@ -403,6 +446,9 @@ function pCustSheet(){
    <label class="bb-f">شمارهٔ تلفن (اختیاری)<input id="cu-phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" value="${esc(f.phone)}"></label>
    <label class="bb-chk"><input type="checkbox" id="cu-club" ${f.club?"checked":""}> عضو باشگاه مشتریان (برای پیشنهادها و تخفیف‌ها)</label>
    ${c?.uid?`<p class="bb-meta">این مشتری برنامه را نصب کرده و عضویتش را در برنامه می‌بیند.</p>`:""}
+   ${c?(()=>{ const sc=score(c); return `<div class="bb-scorebox"><div><b>امتیاز مشتری: ${fa(sc.n)} از ۱۰۰</b> ${SCORE(sc)}</div>
+     <div class="bb-meta">مراجعه: ${fa(sc.visits)} (${fa(Math.round(sc.often*40))} از ۴۰) · لغو: ${fa(sc.cancels)} (${fa(Math.round(sc.reliable*30))} از ۳۰) · امتیاز شما: ${sc.bstars?fa(sc.bstars)+" ستاره":"نداده‌اید"} (${fa(Math.round(sc.liked*30))} از ۳۰)</div>
+     <div class="bb-rate-c">امتیاز شما به این مشتری (فقط خودتان می‌بینید): ${starBar("data-cstar",c.id,sc.bstars)}</div></div>`; })():""}
    <p class="err" id="cu-err" role="alert"></p>
    <div class="bb-act"><button class="bb-b ok" id="sh-go">ذخیره</button><button class="bb-b" id="sh-x">انصراف</button>${c?`<button class="bb-b no" data-cdel="${esc(c.id)}">حذف از فهرست</button>`:""}</div>`;
 }
@@ -512,6 +558,9 @@ document.addEventListener("click",e=>{
   else if(d.club){ const c=person(d.club); if(c) setClub(c,!c.club); }
   else if(d.cdel){ if(t.classList.contains("arm")){ const c=person(d.cdel); if(c) dropCust(c); } else { t.classList.add("arm"); t.textContent="برای حذف دوباره بزنید"; } }
   else if(d.copy) copyClub();
+  else if(d.cstar){ const [id,n]=d.cstar.split("|"); rateCust(person(id),+n); }
+  else if(d.sort){ V.sort=d.sort; render(); }
+  else if(d.allrev){ V.allRev=!V.allRev; render(); }
   else if(d.export) exportCust();
   else if(d.imp){ sheet={kind:"imp",rows:[],text:"",club:false}; render(); }
   else if(d.pickc) pickContacts();
@@ -568,6 +617,8 @@ async function connect(){
     db.collection("taken").onSnapshot(s=>{ const m=new Map(),bb=new Map(); for(const x of s.docs){ const v=x.data(); if(!v.slot) continue; (m.get(v.slot)||m.set(v.slot,[]).get(v.slot)).push(v); (bb.get(v.bid)||bb.set(v.bid,[]).get(v.bid)).push(v); } claims=m; byBid=bb; later(); },()=>{});
     db.collection("blocks").onSnapshot(s=>{ blocks=new Set(s.docs.map(x=>x.data().slot||x.id)); later(); },()=>{});
     db.collection("customers").onSnapshot(s=>{ people=s.docs.map(x=>({...x.data(),id:x.id})).filter(c=>typeof c.name==="string"); later(); },()=>{ peopleOk=false; later(); });
+    db.collection("reviews").onSnapshot(s=>{ reviews=new Map(s.docs.map(x=>[x.id,x.data()])); later(); },()=>{});
+    db.collection("scores").onSnapshot(s=>{ tscores=new Map(s.docs.map(x=>[x.id,x.data().stars])); later(); },()=>{});
     db.doc("meta/customers").onSnapshot(s=>{ peopleOk=!s.exists||!!s.data()?.ok; later(); },()=>{});
     render();
   }catch(e){ clearTimeout(timer); conn="err"; render(); }
